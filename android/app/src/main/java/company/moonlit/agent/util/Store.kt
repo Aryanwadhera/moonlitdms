@@ -51,9 +51,19 @@ class AgentStore(private val kv: KvStore) {
         get() = kv.getString("pendingEnrollToken")
         set(v) = kv.putString("pendingEnrollToken", v)
 
-    var unmanaged: Boolean
-        get() = kv.getString("unmanaged") == "1"
-        set(v) = kv.putString("unmanaged", if (v) "1" else null)
+    /**
+     * True after the server answered 401 AGENT_REVOKED. This never relaxes enforcement: the last applied policy and
+     * the kiosk stay in force. It only stops command polling and shows "Needs re-enrollment" in the support screen.
+     * Cleared by a successful authenticated call or a successful (re-)enrollment.
+     */
+    var revoked: Boolean
+        get() = kv.getString("revoked") == "1"
+        set(v) = kv.putString("revoked", if (v) "1" else null)
+
+    /** Support PIN verifier from `GET /agent/v1/policy` (`supportPin`), raw JSON. Null means support exit disabled. */
+    var supportPinJson: String?
+        get() = kv.getString("supportPinJson")
+        set(v) = kv.putString("supportPinJson", v)
 
     var pollSeconds: Int
         get() = kv.getString("pollSeconds")?.toIntOrNull() ?: 15
@@ -131,11 +141,14 @@ class AgentStore(private val kv: KvStore) {
 
     val isEnrolled: Boolean get() = !agentDeviceId.isNullOrEmpty() && !dmsUrl.isNullOrEmpty()
 
+    /** Any agentDeviceId stored, revoked or not. Enrollment is refused for a registered device. */
+    val isRegistered: Boolean get() = !agentDeviceId.isNullOrEmpty()
+
     fun clearAll() {
         listOf(
             "dmsUrl", "agentDeviceId", "assetTag", "pendingDmsUrl", "pendingEnrollToken", "policyJson",
             "policyVersion", "policyVersionApplied", "appliedRestrictions", "lostMode", "lostMessage", "lostPhone",
-            "supportUntil", "catalogPackages", "errors",
+            "supportUntil", "catalogPackages", "errors", "revoked", "supportPinJson",
         ).forEach { kv.putString(it, null) }
     }
 

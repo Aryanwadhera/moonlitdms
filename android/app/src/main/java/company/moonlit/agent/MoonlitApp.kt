@@ -20,6 +20,9 @@ class AgentGraph(val app: Context) {
     val applier = PolicyApplier(app, store)
 
     fun policy(): Policy? = store.policyJson?.let { runCatching { Policy.parse(it) }.getOrNull() }
+
+    /** Valid support PIN verifier from the last policy fetch, or null (support exit disabled). */
+    fun supportPin(): company.moonlit.agent.kiosk.SupportPin? = company.moonlit.agent.kiosk.SupportPin.parse(store.supportPinJson)
 }
 
 class MoonlitApp : Application() {

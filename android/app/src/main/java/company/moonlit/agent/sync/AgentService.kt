@@ -19,7 +19,6 @@ import androidx.work.WorkManager
 import company.moonlit.agent.R
 import company.moonlit.agent.graph
 import company.moonlit.agent.kiosk.CornerOverlay
-import company.moonlit.agent.kiosk.HomeActivity
 import company.moonlit.agent.kiosk.SupportSession
 import company.moonlit.agent.net.UnauthorizedException
 import kotlinx.coroutines.CoroutineScope
@@ -98,7 +97,8 @@ class AgentService : Service() {
 
         // 1. Enrollment (provisioning leaves the token in the store; EnrollActivity can also do it).
         val enrollBackoff = Backoff()
-        while (scope.isActive && !store.isEnrolled) {
+        // Also covers re-enrollment: after AGENT_REVOKED, fresh provisioning extras may arrive (see EnrollGate).
+        while (scope.isActive && (!store.isEnrolled || store.pendingEnrollToken != null)) {
             if (store.pendingEnrollToken != null) {
                 try {
                     engine.ensureEnrolled()
@@ -108,10 +108,6 @@ class AgentService : Service() {
             } else {
                 delay(5_000)
             }
-        }
-        if (store.unmanaged) {
-            onUnmanaged()
-            return
         }
 
         g.dpm.grantSelfPermissions()
@@ -124,15 +120,20 @@ class AgentService : Service() {
     private suspend fun heartbeatLoop(engine: SyncEngine) {
         val store = graph.store
         val backoff = Backoff()
+        val auth = AuthRetry(jitter = { it / 2 + Random.nextLong(it / 2 + 1) })
         while (scope.isActive) {
             var waitMs: Long
             try {
                 engine.heartbeat()
                 backoff.reset()
+                auth.onSuccess()
                 waitMs = store.heartbeatSeconds * 1000L
             } catch (e: UnauthorizedException) {
-                onUnmanaged()
-                return
+                // Never leaves management: the kiosk and the last applied policy stay in force. A transient 401
+                // backs off (clock already resynced by the client) forever; AGENT_REVOKED parks us at 6 h.
+                Log.w(TAG, "heartbeat 401 (${e.code ?: "no code"})")
+                store.recordError(if (e.revoked) "agent.revoked" else "auth.transient")
+                waitMs = auth.onUnauthorized(e.revoked)
             } catch (e: Exception) {
                 Log.w(TAG, "heartbeat failed: ${e.javaClass.simpleName}")
                 store.recordError("heartbeat.failed")
@@ -146,15 +147,21 @@ class AgentService : Service() {
     private suspend fun pollLoop(engine: SyncEngine) {
         val store = graph.store
         val backoff = Backoff(baseMs = 3_000, maxMs = 60_000)
+        val auth = AuthRetry(jitter = { it / 2 + Random.nextLong(it / 2 + 1) })
         while (scope.isActive) {
             var waitMs = store.pollSeconds * 1000L
+            if (store.revoked) {
+                // Revoked: stop polling commands entirely. The heartbeat loop retries every 6 h and clears the flag.
+                delay(REVOKED_POLL_IDLE_MS)
+                continue
+            }
             if (screenOnOrCharging()) {
                 try {
                     engine.poll()
                     backoff.reset()
+                    auth.onSuccess()
                 } catch (e: UnauthorizedException) {
-                    onUnmanaged()
-                    return
+                    waitMs = auth.onUnauthorized(e.revoked)
                 } catch (e: Exception) {
                     waitMs = backoff.next()
                 }
@@ -171,7 +178,7 @@ class AgentService : Service() {
                 withContext(Dispatchers.Main) { SupportSession.end(applicationContext) }
             }
             withContext(Dispatchers.Main) {
-                val want = g.policy()?.kiosk?.pkg != null && !g.store.lostMode && !g.store.unmanaged
+                val want = g.policy()?.kiosk?.pkg != null && !g.store.lostMode && g.supportPin() != null
                 if (want) {
                     if (overlay == null) overlay = CornerOverlay(applicationContext)
                     overlay?.show()
@@ -189,13 +196,6 @@ class AgentService : Service() {
         return pm.isInteractive || bm.isCharging
     }
 
-    private fun onUnmanaged() {
-        runCatching {
-            startActivity(Intent(this, HomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
-        }
-        stopSelf()
-    }
-
     override fun onDestroy() {
         overlay?.hide()
         scope.cancel()
@@ -206,6 +206,7 @@ class AgentService : Service() {
         private const val TAG = "AgentService"
         private const val CHANNEL = "agent_service"
         private const val NOTIF_ID = 1
+        private const val REVOKED_POLL_IDLE_MS = 60_000L
         const val ACTION_SYNC = "company.moonlit.agent.SYNC"
         const val ACTION_STOP = "company.moonlit.agent.STOP"
 

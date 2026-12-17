@@ -20,6 +20,15 @@ val releaseStoreFile = secret("MOONLIT_AGENT_KEYSTORE", "storeFile")
 val releaseStorePassword = secret("MOONLIT_AGENT_KEYSTORE_PASSWORD", "storePassword")
 val releaseKeyAlias = secret("MOONLIT_AGENT_KEY_ALIAS", "keyAlias")
 val releaseKeyPassword = secret("MOONLIT_AGENT_KEY_PASSWORD", "keyPassword")
+// Build-time allowlist of moonlitdms hosts the agent will ever enroll with or talk to (comma separated).
+// Debug builds default to the production host; RELEASE builds fail unless -PmoonlitDmsHosts=... is given.
+val defaultDmsHosts = "nautical-seahorse-233.convex.site"
+val dmsHostsProp: String? = providers.gradleProperty("moonlitDmsHosts").orNull?.trim()?.takeIf { it.isNotEmpty() }
+val dmsHostsValue = (dmsHostsProp ?: defaultDmsHosts)
+require(dmsHostsValue.split(",").all { it.trim().matches(Regex("[A-Za-z0-9.-]+")) }) {
+    "moonlitDmsHosts must be a comma-separated list of bare host names"
+}
+
 val haveReleaseKey = releaseStoreFile != null && releaseStorePassword != null &&
     releaseKeyAlias != null && releaseKeyPassword != null
 
@@ -33,6 +42,10 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0.0"
+    }
+
+    defaultConfig {
+        buildConfigField("String", "DMS_HOSTS", "\"" + dmsHostsValue.split(",").joinToString(",") { it.trim().lowercase() } + "\"")
     }
 
     signingConfigs {
@@ -82,6 +95,19 @@ android {
         unitTests.isReturnDefaultValues = true
     }
 }
+
+val checkMoonlitDmsHosts = tasks.register("checkMoonlitDmsHosts") {
+    val provided = dmsHostsProp
+    doLast {
+        if (provided == null) {
+            throw GradleException(
+                "Release builds require -PmoonlitDmsHosts=<host[,host]> (the moonlitdms host allowlist baked into the APK). " +
+                    "Example: -PmoonlitDmsHosts=$defaultDmsHosts",
+            )
+        }
+    }
+}
+tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(checkMoonlitDmsHosts) }
 
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")

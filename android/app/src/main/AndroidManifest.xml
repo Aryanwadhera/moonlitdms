@@ -78,16 +78,15 @@
             </intent-filter>
         </activity>
 
-        <!-- Launcher entry, used for the ADB-fallback enrollment. -->
+        <!--
+          ADB-fallback enrollment. NOT exported and no launcher entry: the ADB fallback does not need one, because
+          HomeActivity (exported HOME) shows "Enroll this device" on an unregistered device-owner tablet. Keeping it
+          private stops other apps from driving enrollment.
+        -->
         <activity
             android:name=".setup.EnrollActivity"
-            android:exported="true"
-            android:screenOrientation="unspecified">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
+            android:exported="false"
+            android:screenOrientation="unspecified" />
 
         <!-- Persistent HOME; becomes the preferred home through DevicePolicyManager. -->
         <activity

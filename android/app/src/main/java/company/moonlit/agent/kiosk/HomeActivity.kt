@@ -10,12 +10,15 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import company.moonlit.agent.BuildConfig
 import company.moonlit.agent.graph
 import company.moonlit.agent.setup.EnrollActivity
 
@@ -29,6 +32,7 @@ class HomeActivity : AppCompatActivity() {
     private lateinit var status: TextView
     private lateinit var enrollButton: Button
     private var web: WebView? = null
+    private var webHost: String? = null
     private lateinit var root: FrameLayout
     private val taps = CornerTapDetector()
     private val launchTimes = ArrayDeque<Long>()
@@ -82,6 +86,8 @@ class HomeActivity : AppCompatActivity() {
     }
 
     private fun openPin() {
+        // No support PIN from the server means the support exit is disabled: the gesture does nothing.
+        if (graph.supportPin() == null) return
         startActivity(Intent(this, PinActivity::class.java), Kiosk.lockTaskOptions())
     }
 
@@ -96,15 +102,15 @@ class HomeActivity : AppCompatActivity() {
         val g = graph
         val store = g.store
         when {
-            store.unmanaged -> showStatus("This device is not managed")
             store.lostMode -> startActivity(Intent(this, LostActivity::class.java), Kiosk.lockTaskOptions())
-            !store.isEnrolled -> showStatus("Moonlit Agent\nNot enrolled yet", enroll = g.dpm.isOwner || company.moonlit.agent.BuildConfig.DEBUG)
+            !store.isEnrolled -> showStatus("Moonlit Agent\nNot enrolled yet", enroll = g.dpm.isOwner || BuildConfig.DEBUG)
             else -> {
                 val policy = g.policy()
+                val fallback = policy?.kiosk?.fallbackUrl
                 if (policy?.kiosk?.pkg != null && packageManager.getLaunchIntentForPackage(policy.kiosk.pkg!!) != null) {
                     launchKioskThrottled(policy)
-                } else if (policy?.kiosk?.fallbackUrl != null) {
-                    showWeb(policy.kiosk.fallbackUrl!!)
+                } else if (fallback != null && WebGuard.allowedHost(fallback) != null) {
+                    showWeb(fallback)
                     // Poll for the kiosk app to appear (it may be installing).
                     handler.postDelayed(routeRunnable, 30_000)
                 } else {
@@ -129,12 +135,26 @@ class HomeActivity : AppCompatActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun showWeb(url: String) {
+        webHost = WebGuard.allowedHost(url)
         status.text = ""
         enrollButton.visibility = View.GONE
         val w = web ?: WebView(this).also {
             it.settings.javaScriptEnabled = true
             it.settings.domStorageEnabled = true
-            it.webViewClient = WebViewClient()
+            // Locked down: no file/content access, no mixed content, no JS bridge, no remote debugging in release.
+            it.settings.allowFileAccess = false
+            it.settings.allowContentAccess = false
+            @Suppress("DEPRECATION")
+            it.settings.allowFileAccessFromFileURLs = false
+            @Suppress("DEPRECATION")
+            it.settings.allowUniversalAccessFromFileURLs = false
+            it.settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
+            it.webViewClient = object : WebViewClient() {
+                // Keep top-level navigation (including redirects) on the fallback URL's host; block everything else.
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                    !WebGuard.isAllowed(webHost, request.url.toString())
+            }
             root.addView(it, 0, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             web = it
         }

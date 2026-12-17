@@ -18,7 +18,6 @@ data class Policy(
     val reportLocation: Boolean,
     val heartbeatSeconds: Int?,
     val pollSeconds: Int?,
-    val adminUnlockPinHash: String?,
 ) {
     companion object {
         fun parse(json: JSONObject): Policy {
@@ -55,7 +54,6 @@ data class Policy(
                 reportLocation = json.optBoolean("reportLocation", false),
                 heartbeatSeconds = json.optInt("heartbeatSeconds", 0).takeIf { it > 0 },
                 pollSeconds = json.optInt("pollSeconds", 0).takeIf { it > 0 },
-                adminUnlockPinHash = json.optString("adminUnlockPinHash").ifEmpty { null },
             )
         }
 
