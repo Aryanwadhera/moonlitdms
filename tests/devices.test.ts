@@ -137,7 +137,7 @@ test("importCsv: dry run validates only, real run creates and reports row errors
   ];
   const dry = await call(t, "devices.importCsv", { rows, dryRun: true });
   expect(dry.created).toBe(2);
-  expect(dry.errors.map((e: any) => [e.row, e.code])).toEqual([[1, "CONFLICT"], [2, "CONFLICT"]]);
+  expect(dry.errors.map((e: any) => [e.row, e.code])).toEqual([[2, "CONFLICT"], [3, "CONFLICT"]]); // 1-based rows
   expect((await call(t, "devices.list", {})).items).toHaveLength(1);
 
   const real = await call(t, "devices.importCsv", { rows, dryRun: false });
@@ -167,4 +167,57 @@ test("locations: list with deviceCount, update, archive conflict", async () => {
   expect((await call(t, "locations.list", { includeArchived: true })).items).toHaveLength(1);
   // archived locations cannot receive devices
   expect((await rpc(t, "devices.create", newDevice({ locationId: loc.locationId }))).status).toBe(404);
+});
+
+test("reactivating a retired device re-checks Passport id and MDM name too", async () => {
+  const t = newT();
+  const a = await call(t, "devices.create", newDevice());
+  await call(t, "devices.linkPassport", { deviceId: a.deviceId, passportStoreDeviceId: "pp_1" });
+  await t.run((ctx) => ctx.db.patch(a.deviceId, { mdmDeviceName: "enterprises/x/devices/1" }));
+  await call(t, "devices.setStatus", { deviceId: a.deviceId, status: "retired" });
+  const b = await call(t, "devices.create", newDevice());
+  await call(t, "devices.linkPassport", { deviceId: b.deviceId, passportStoreDeviceId: "pp_1" });
+  expect((await rpc(t, "devices.setStatus", { deviceId: a.deviceId, status: "in_stock" })).json.error.code).toBe("CONFLICT");
+  expect((await rpc(t, "devices.update", { deviceId: a.deviceId, patch: { status: "in_stock" } })).json.error.code).toBe("CONFLICT");
+  await call(t, "devices.unlinkPassport", { deviceId: b.deviceId });
+  await t.run((ctx) => ctx.db.patch(b.deviceId, { mdmDeviceName: "enterprises/x/devices/1" }));
+  expect((await rpc(t, "devices.setStatus", { deviceId: a.deviceId, status: "in_stock" })).json.error.code).toBe("CONFLICT");
+});
+
+test("setStatus stores the trimmed note in the audit meta", async () => {
+  const t = newT();
+  const { deviceId } = await call(t, "devices.create", newDevice());
+  await call(t, "devices.setStatus", { deviceId, status: "repair", note: "  cracked screen  " });
+  const meta = await t.run(async (ctx) => (await ctx.db.query("auditLog").collect()).find((r: any) => r.action === "device.setStatus")!.meta);
+  expect(meta).toMatchObject({ from: "in_stock", to: "repair", note: "cracked screen" });
+});
+
+test("IMEI is normalized to digits on create, update and import, and duplicates are caught across formats", async () => {
+  const t = newT();
+  const a = await call(t, "devices.create", newDevice({ imei: "35-123456-789012-3", imei2: "35 123456 789012 4" }));
+  const d = await call(t, "devices.get", { deviceId: a.deviceId });
+  expect(d).toMatchObject({ imei: "351234567890123", imei2: "351234567890124" });
+  expect((await rpc(t, "devices.create", newDevice({ imei: "351234567890123" }))).json.error.code).toBe("CONFLICT");
+  await call(t, "devices.update", { deviceId: a.deviceId, patch: { imei: "35.123456.789012.5" } });
+  expect((await call(t, "devices.get", { deviceId: a.deviceId })).imei).toBe("351234567890125");
+  const imp = await call(t, "devices.importCsv", { rows: [newDevice({ imei: "35-123456-789012-5" })], dryRun: true });
+  expect(imp.errors[0]).toMatchObject({ row: 1, code: "CONFLICT" });
+  expect((await rpc(t, "devices.create", newDevice({ imei: "abc" }))).json.error.code).toBe("VALIDATION");
+});
+
+test("list and summary fail loudly instead of dropping rows past the scan cap", async () => {
+  const t = newT();
+  await t.run(async (ctx) => {
+    for (let i = 0; i < 2001; i++) {
+      await ctx.db.insert("devices", {
+        assetTag: `ML-${i}`, name: "n", type: "tablet", serial: `S${i}`, serialNorm: `S${i}`, status: "in_stock", purpose: "passport_kiosk",
+        createdAt: 1, createdBySub: "s", updatedAt: 1,
+      } as any);
+    }
+  });
+  const r = await rpc(t, "devices.list", {});
+  expect(r.status).toBe(500);
+  const s = await rpc(t, "devices.list", { status: "in_stock", search: "x" });
+  expect(s.status).toBe(500);
+  expect((await rpc(t, "reports.summary", {})).status).toBe(200); // 5000 cap not reached
 });

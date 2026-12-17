@@ -224,6 +224,13 @@ export const finish = internalMutation({
     const meta: Record<string, unknown> = { type: c.type, ok: a.ok };
     if (a.ok && c.type === "wipe") {
       const afterStatus = (c.params as StoredParams).afterStatus as "retired" | "in_stock";
+      // Remember the previous state so a later COMMAND failure (onOperation) can revert the retire/unbind.
+      const before = await ctx.db.get(c.deviceId);
+      if (before) {
+        await ctx.db.patch(c._id, {
+          params: { ...(c.params as StoredParams), prevStatus: before.status, prevMdmDeviceName: before.mdmDeviceName ?? null },
+        });
+      }
       // The provider device is gone after a wipe: drop the stale binding so a re-enrollment binds cleanly.
       await ctx.db.patch(c.deviceId, {
         status: afterStatus,
@@ -264,6 +271,37 @@ export const execute = internalAction({
   },
 });
 
+// A wipe that was marked done already retired/unbound the device. If the provider later reports failure, put the
+// device back as it was, unless it was changed since (status no longer afterStatus, or re-bound to something).
+async function revertWipe(ctx: MutationCtx, c: Doc<"mdmCommands">) {
+  const p = (c.params ?? {}) as StoredParams;
+  const prevStatus = p.prevStatus as Doc<"devices">["status"] | undefined;
+  if (!prevStatus) return;
+  const d = await ctx.db.get(c.deviceId);
+  if (!d || d.status !== p.afterStatus || d.mdmDeviceName) return;
+  const prevName = typeof p.prevMdmDeviceName === "string" ? p.prevMdmDeviceName : undefined;
+  const takenBy = prevName
+    ? (await ctx.db.query("devices").withIndex("by_mdm_device", (q) => q.eq("mdmDeviceName", prevName)).collect()).find(
+        (r) => r._id !== d._id && r.status !== "retired",
+      )
+    : undefined;
+  const rebind = prevName && !takenBy ? prevName : undefined;
+  await ctx.db.patch(d._id, {
+    status: prevStatus,
+    retiredAt: prevStatus === "retired" ? d.retiredAt : undefined,
+    mdmDeviceName: rebind,
+    updatedAt: Date.now(),
+  });
+  await audit(ctx, {
+    actor: "system",
+    action: "mdm.command.wipe.reverted",
+    targetType: "mdmCommand",
+    targetId: c._id,
+    deviceId: c.deviceId,
+    meta: { restoredStatus: prevStatus, rebound: !!rebind },
+  });
+}
+
 // COMMAND Pub/Sub notification: an Operation finished (or failed) at the provider.
 export const onOperation = internalMutation({
   args: { operation: v.string(), done: v.boolean(), error: v.optional(v.string()) },
@@ -271,7 +309,9 @@ export const onOperation = internalMutation({
     const c = await ctx.db.query("mdmCommands").withIndex("by_operation", (q) => q.eq("providerOperation", a.operation)).first();
     if (!c || (c.status !== "done" && c.status !== "pending")) return;
     if (a.error) {
+      const wasDone = c.status === "done";
       await ctx.db.patch(c._id, { status: "failed", error: a.error.slice(0, 300), doneAt: Date.now() });
+      if (wasDone && c.type === "wipe") await revertWipe(ctx, c);
       await audit(ctx, { actor: "system", action: "mdm.command.result", targetType: "mdmCommand", targetId: c._id, deviceId: c.deviceId, meta: { type: c.type, ok: false, source: "pubsub" } });
     } else if (a.done && c.status === "pending") {
       await ctx.db.patch(c._id, { status: "done", doneAt: Date.now() });

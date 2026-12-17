@@ -92,14 +92,16 @@ Conventions:
 - **`devices.update`**
   - args: `{ deviceId, patch }`, using the same fields as create except `assetTag`. `null` clears a field.
 - **`devices.setStatus`**
-  - args: `{ deviceId, status, note? }`. `retired` sets `retiredAt`.
+  - args: `{ deviceId, status, note? }`. `retired` sets `retiredAt`. The trimmed `note` (up to 5000 characters) is kept in the audit entry. Reactivating a retired device re-checks serial, IMEI, Passport id and MDM device name against non-retired devices (`CONFLICT`).
+  - `devices.list` and `reports.summary` scan the whole fleet, and fail with `INTERNAL` rather than drop rows if it grows past the scan cap.
 - **`devices.linkPassport`**
   - args: `{ deviceId, passportStoreDeviceId, passportBusinessId?, passportLocationId?, passportLabel? }`. Fails with `CONFLICT` if the Passport id is linked to another device.
 - **`devices.unlinkPassport`**
   - args: `{ deviceId }`.
 - **`devices.importCsv`**
   - args: `{ rows: DeviceCreateArgs[], dryRun: boolean }`, at most 500 rows.
-  - returns `{ created: number, errors: {row, code, message}[] }`. With `dryRun`, it only validates.
+  - returns `{ created: number, errors: {row, code, message}[] }`. `row` is **1-based** (the first row is 1). With `dryRun`, it only validates.
+  - IMEIs are normalized to digits only before they are stored and compared.
 
 ### Locations
 
@@ -135,6 +137,7 @@ The browser sends and receives file bytes directly to and from moonlitdms, using
 
 - **`files.createUploadTicket`**
   - args: `{ deviceId, ownerType, ownerId, kind, fileName, mime, size }`
+  - `fileName` may be up to 1000 characters. The stored name is truncated to 200 characters, keeping the extension.
   - returns `{ uploadUrl, expiresAt }`. `uploadUrl` is `${DMS_URL}/files/upload?t=<ticket>`.
   - `mime` must be in the allowlist (pdf, jpeg, png, heic, webp, txt) and `size` at most 15 MB.
 - **`files.createDownloadTicket`**
@@ -162,9 +165,10 @@ Ticket redemption, called by the browser:
 
 - **`mdm.status`**: returns `{ provider, connected, enterpriseName?, lastReconcileAt?, lastReconcileError?, keyAgeDays? }`.
 - **`mdm.connect.start`**
-  - args: `{ callbackUrl }`, returns `{ signupUrl }`.
+  - args: `{ callbackUrl, reconnect? }`, returns `{ signupUrl }`.
+  - Fails with `CONFLICT` if an enterprise is already connected, unless `reconnect` is `true`.
   - `callbackUrl` must be on `MYMOONLIT_ORIGIN`.
-- **`mdm.connect.finish`**: args `{ enterpriseToken }`, returns `{ enterpriseName }`.
+- **`mdm.connect.finish`**: args `{ enterpriseToken, reconnect? }`, returns `{ enterpriseName }`. Fails with `CONFLICT` if already connected, unless `reconnect` is `true`.
 - **`mdm.policies.list`** / **`mdm.policies.get`** (args `{ key }`).
 - **`mdm.policies.update`**: args `{ key, body, reason, confirm: { assetTagOrKey: string } }`. Audited, and bumps the version.
 - **`mdm.enroll.create`**

@@ -3,6 +3,7 @@ const b64 = (n: number) => btoa(String.fromCharCode(...crypto.getRandomValues(ne
 
 process.env.DMS_FIELDS_KEY = b64(32);
 process.env.DMS_FILES_KEY = b64(32);
+process.env.DMS_ICCID_HMAC_KEY = b64(32);
 process.env.DMS_TICKET_SECRET = b64(32);
 process.env.DMS_KEY_VERSION = "1";
 process.env.MYMOONLIT_ORIGIN = "https://my.moonlit.test";

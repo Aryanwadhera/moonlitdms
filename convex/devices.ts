@@ -4,6 +4,7 @@ import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from
 import { vActor, type Actor } from "./lib/actor";
 import { audit } from "./lib/audit";
 import { fail } from "./lib/errors";
+import { assertWithinCap } from "./lib/scan";
 import { checkArgs, nullableFields, omit, optionalFields, toChanges } from "./lib/validate";
 import { LIMITS, vDevicePurpose, vDeviceStatus, vDeviceType } from "./shared";
 
@@ -52,30 +53,47 @@ const vCreate = v.object(createFields);
 
 const normSerial = (s: string) => s.replace(/\s+/g, "").toUpperCase();
 
+// IMEIs are stored and compared as digits only.
+function normImei(s: string): string {
+  const d = s.replace(/\D/g, "");
+  if (!d) fail("VALIDATION", "IMEI must contain digits");
+  return d;
+}
+
 async function getDevice(ctx: QueryCtx, id: Id<"devices">): Promise<Doc<"devices">> {
   const d = await ctx.db.get(id);
   if (!d) fail("NOT_FOUND", "Device not found");
   return d;
 }
 
-// Serial and IMEI must be unique among non-retired devices.
+type UniqueFields = { serialNorm?: string; imei?: string; passportStoreDeviceId?: string; mdmDeviceName?: string };
+
+// Serial, IMEI, Passport id and MDM device name must be unique among non-retired devices.
 async function assertUnique(
   ctx: QueryCtx,
-  f: { serialNorm?: string; imei?: string },
+  f: UniqueFields,
   excludeId?: Id<"devices">,
   seen?: { serials: Set<string>; imeis: Set<string> },
 ) {
+  const taken = (rows: Doc<"devices">[]) => rows.find((r) => r._id !== excludeId && r.status !== "retired");
   if (f.serialNorm) {
-    const rows = await ctx.db.query("devices").withIndex("by_serial_norm", (q) => q.eq("serialNorm", f.serialNorm!)).collect();
-    const hit = rows.find((r) => r._id !== excludeId && r.status !== "retired");
+    const hit = taken(await ctx.db.query("devices").withIndex("by_serial_norm", (q) => q.eq("serialNorm", f.serialNorm!)).collect());
     if (hit) fail("CONFLICT", `Serial number already belongs to ${hit.assetTag}`);
     if (seen?.serials.has(f.serialNorm)) fail("CONFLICT", "Serial number is duplicated in this import");
   }
   if (f.imei) {
-    const rows = await ctx.db.query("devices").withIndex("by_imei", (q) => q.eq("imei", f.imei!)).collect();
-    const hit = rows.find((r) => r._id !== excludeId && r.status !== "retired");
+    const hit = taken(await ctx.db.query("devices").withIndex("by_imei", (q) => q.eq("imei", f.imei!)).collect());
     if (hit) fail("CONFLICT", `IMEI already belongs to ${hit.assetTag}`);
     if (seen?.imeis.has(f.imei)) fail("CONFLICT", "IMEI is duplicated in this import");
+  }
+  if (f.passportStoreDeviceId) {
+    const rows = await ctx.db.query("devices").withIndex("by_passport_store_device", (q) => q.eq("passportStoreDeviceId", f.passportStoreDeviceId!)).collect();
+    const hit = taken(rows);
+    if (hit) fail("CONFLICT", `Passport device is already linked to ${hit.assetTag}`);
+  }
+  if (f.mdmDeviceName) {
+    const hit = taken(await ctx.db.query("devices").withIndex("by_mdm_device", (q) => q.eq("mdmDeviceName", f.mdmDeviceName!)).collect());
+    if (hit) fail("CONFLICT", `MDM device is already bound to ${hit.assetTag}`);
   }
 }
 
@@ -107,11 +125,13 @@ async function validateNew(ctx: QueryCtx, a: CreateArgs, seen?: { serials: Set<s
   if (!serial) fail("VALIDATION", "Serial number is required");
   if (a.locationId) await assertLocation(ctx, a.locationId);
   const serialNorm = normSerial(serial);
-  await assertUnique(ctx, { serialNorm, imei: a.imei }, undefined, seen);
-  return { name, serial, serialNorm };
+  const imei = a.imei === undefined ? undefined : normImei(a.imei);
+  const imei2 = a.imei2 === undefined ? undefined : normImei(a.imei2);
+  await assertUnique(ctx, { serialNorm, imei }, undefined, seen);
+  return { name, serial, serialNorm, imei, imei2 };
 }
 
-async function insertDevice(ctx: MutationCtx, actor: Actor, a: CreateArgs, clean: { name: string; serial: string; serialNorm: string }, via?: string) {
+async function insertDevice(ctx: MutationCtx, actor: Actor, a: CreateArgs, clean: { name: string; serial: string; serialNorm: string; imei?: string; imei2?: string }, via?: string) {
   const now = Date.now();
   const assetTag = await nextAssetTag(ctx);
   const status = a.status ?? "in_stock";
@@ -194,11 +214,13 @@ export const list = internalQuery({
     const limit = Math.min(Math.max(Math.floor(a.limit ?? 50), 1), LIMITS.pageSize);
 
     // Pick an index for the most selective filter, scan at most SCAN_CAP rows, filter the rest in memory.
+    // Fails loudly past the cap instead of silently dropping rows. Order is index order, then creation time.
     let rows: Doc<"devices">[];
-    if (a.status) rows = await ctx.db.query("devices").withIndex("by_status", (q) => q.eq("status", a.status!)).take(SCAN_CAP);
-    else if (a.locationId) rows = await ctx.db.query("devices").withIndex("by_location", (q) => q.eq("locationId", a.locationId!)).take(SCAN_CAP);
-    else if (a.assigneeSub) rows = await ctx.db.query("devices").withIndex("by_assignee", (q) => q.eq("assigneeSub", a.assigneeSub!)).take(SCAN_CAP);
-    else rows = await ctx.db.query("devices").take(SCAN_CAP);
+    if (a.status) rows = await ctx.db.query("devices").withIndex("by_status", (q) => q.eq("status", a.status!)).order("asc").take(SCAN_CAP + 1);
+    else if (a.locationId) rows = await ctx.db.query("devices").withIndex("by_location", (q) => q.eq("locationId", a.locationId!)).order("asc").take(SCAN_CAP + 1);
+    else if (a.assigneeSub) rows = await ctx.db.query("devices").withIndex("by_assignee", (q) => q.eq("assigneeSub", a.assigneeSub!)).order("asc").take(SCAN_CAP + 1);
+    else rows = await ctx.db.query("devices").order("asc").take(SCAN_CAP + 1);
+    assertWithinCap(rows, SCAN_CAP);
 
     if (!a.includeRetired && a.status !== "retired") rows = rows.filter((d) => d.status !== "retired");
     if (a.type) rows = rows.filter((d) => d.type === a.type);
@@ -211,7 +233,7 @@ export const list = internalQuery({
       const digits = q.replace(/\D/g, "");
       const phoneMatches = new Set<string>();
       if (digits.length >= 3) {
-        for (const c of await ctx.db.query("deviceConnections").take(SCAN_CAP)) {
+        for (const c of assertWithinCap(await ctx.db.query("deviceConnections").order("asc").take(SCAN_CAP + 1), SCAN_CAP)) {
           if (c.phoneNumber && c.phoneNumber.replace(/\D/g, "").includes(digits)) phoneMatches.add(c.deviceId);
         }
       }
@@ -304,6 +326,9 @@ export const update = internalMutation({
       changes.serial = serial;
       extra.serialNorm = normSerial(serial);
     }
+    for (const k of ["imei", "imei2"] as const) {
+      if (typeof changes[k] === "string") changes[k] = normImei(changes[k] as string);
+    }
     if (typeof changes.locationId === "string") await assertLocation(ctx, changes.locationId as Id<"deviceLocations">);
 
     const newStatus = (changes.status as Doc<"devices">["status"] | undefined) ?? d.status;
@@ -313,7 +338,11 @@ export const update = internalMutation({
     const imei = "imei" in changes ? (changes.imei as string | undefined) : d.imei;
     const reactivated = d.status === "retired" && newStatus !== "retired";
     if (newStatus !== "retired" && (reactivated || serialNorm !== d.serialNorm || imei !== d.imei)) {
-      await assertUnique(ctx, { serialNorm, imei }, d._id);
+      await assertUnique(
+        ctx,
+        { serialNorm, imei, passportStoreDeviceId: reactivated ? d.passportStoreDeviceId : undefined, mdmDeviceName: reactivated ? d.mdmDeviceName : undefined },
+        d._id,
+      );
     }
 
     await ctx.db.patch(d._id, { ...changes, ...extra, updatedAt: Date.now() });
@@ -326,8 +355,15 @@ export const setStatus = internalMutation({
   args: { actor: vActor, args: v.object({ deviceId: v.id("devices"), status: vDeviceStatus, note: v.optional(v.string()) }) },
   handler: async (ctx, { actor, args }) => {
     checkArgs(args);
+    const note = args.note?.trim().slice(0, LIMITS.longText);
     const d = await getDevice(ctx, args.deviceId);
-    if (d.status === "retired" && args.status !== "retired") await assertUnique(ctx, { serialNorm: d.serialNorm, imei: d.imei }, d._id);
+    if (d.status === "retired" && args.status !== "retired") {
+      await assertUnique(
+        ctx,
+        { serialNorm: d.serialNorm, imei: d.imei, passportStoreDeviceId: d.passportStoreDeviceId, mdmDeviceName: d.mdmDeviceName },
+        d._id,
+      );
+    }
     const now = Date.now();
     await ctx.db.patch(d._id, {
       status: args.status,
@@ -340,7 +376,7 @@ export const setStatus = internalMutation({
       targetType: "device",
       targetId: d._id,
       deviceId: d._id,
-      meta: { from: d.status, to: args.status, hasNote: !!args.note },
+      meta: { from: d.status, to: args.status, ...(note ? { note } : {}) },
     });
     return { ok: true };
   },
@@ -412,13 +448,13 @@ export const importCsv = internalMutation({
       try {
         const clean = await validateNew(ctx, row, seen);
         seen.serials.add(clean.serialNorm);
-        if (row.imei) seen.imeis.add(row.imei);
+        if (clean.imei) seen.imeis.add(clean.imei);
         if (!args.dryRun) await insertDevice(ctx, actor, row, clean, "csv");
         created++; // with dryRun this counts rows that would be created
       } catch (e) {
         if (!(e instanceof ConvexError)) throw e;
         const d = e.data as { code: string; message: string };
-        errors.push({ row: i, code: d.code, message: d.message });
+        errors.push({ row: i + 1, code: d.code, message: d.message });
       }
     }
     if (!args.dryRun) {

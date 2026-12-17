@@ -27,7 +27,7 @@ export const purgeDeletedFiles = internalMutation({
     const cutoff = Date.now() - FILE_RETENTION_MS;
     const files = await ctx.db
       .query("deviceFiles")
-      .filter((q) => q.and(q.neq(q.field("deletedAt"), undefined), q.lt(q.field("deletedAt"), cutoff)))
+      .withIndex("by_deleted", (q) => q.gte("deletedAt", 0).lt("deletedAt", cutoff))
       .take(BATCH);
     for (const f of files) {
       await ctx.storage.delete(f.storageId);

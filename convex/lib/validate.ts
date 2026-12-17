@@ -32,7 +32,8 @@ export function toChanges(patch: Record<string, unknown>): { changes: Record<str
 }
 
 const LONG_TEXT_KEYS = new Set(["notes", "purposeNote", "warrantyNotes", "address", "note"]);
-const SKIP_KEYS = new Set(["cursor"]);
+// fileName is length-checked by files.storedFileName (accepts 1000, stores 200).
+const SKIP_KEYS = new Set(["cursor", "fileName"]);
 
 // Text length limits (200 short, 5000 notes) and money as non-negative integer cents.
 export function checkArgs(value: unknown, key = ""): void {

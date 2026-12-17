@@ -3,7 +3,8 @@ import { fail } from "./errors";
 // AES-256-GCM helpers (WebCrypto). Keys are base64 of 32 random bytes, kept in the Convex env only.
 // Rotation: bump DMS_KEY_VERSION, set the new key in DMS_FIELDS_KEY / DMS_FILES_KEY and keep each old key in
 // DMS_FIELDS_KEY_V<n> / DMS_FILES_KEY_V<n> so existing rows can still be opened.
-// Note: hmacHex always uses the current DMS_FIELDS_KEY, so after a rotation iccidHash values need a re-hash.
+// hmacHex uses its own non-rotating DMS_ICCID_HMAC_KEY (base64, 32 bytes). Changing it invalidates every stored
+// iccidHash, so it must never rotate without a re-hash job.
 
 export type Sealed = { v: number; iv: string; ct: string };
 
@@ -94,9 +95,16 @@ export async function decryptBytes(keyVersion: number, iv: string, data: Uint8Ar
 
 // Deterministic keyed hash, used to check ICCID uniqueness without decrypting.
 export async function hmacHex(value: string): Promise<string> {
-  const raw = process.env.DMS_FIELDS_KEY;
+  const raw = process.env.DMS_ICCID_HMAC_KEY;
   if (!raw) fail("INTERNAL", "Server is not configured");
-  const key = await crypto.subtle.importKey("raw", b64decode(raw) as BufferSource, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  let bytes: Uint8Array;
+  try {
+    bytes = b64decode(raw);
+  } catch {
+    fail("INTERNAL", "Server is not configured");
+  }
+  if (bytes.length !== 32) fail("INTERNAL", "Server is not configured");
+  const key = await crypto.subtle.importKey("raw", bytes as BufferSource, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(value)));
   return Array.from(sig, (b) => b.toString(16).padStart(2, "0")).join("");
 }

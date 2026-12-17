@@ -22,6 +22,7 @@ import type * as lib_crypto from "../lib/crypto.js";
 import type * as lib_errors from "../lib/errors.js";
 import type * as lib_http from "../lib/http.js";
 import type * as lib_ops from "../lib/ops.js";
+import type * as lib_scan from "../lib/scan.js";
 import type * as lib_tickets from "../lib/tickets.js";
 import type * as lib_validate from "../lib/validate.js";
 import type * as locations from "../locations.js";
@@ -64,6 +65,7 @@ declare const fullApi: ApiFromModules<{
   "lib/errors": typeof lib_errors;
   "lib/http": typeof lib_http;
   "lib/ops": typeof lib_ops;
+  "lib/scan": typeof lib_scan;
   "lib/tickets": typeof lib_tickets;
   "lib/validate": typeof lib_validate;
   locations: typeof locations;

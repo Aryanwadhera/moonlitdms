@@ -176,7 +176,8 @@ export default defineSchema({
     deletedAt: v.optional(v.number()),
   })
     .index("by_device", ["deviceId"])
-    .index("by_owner", ["ownerType", "ownerId"]),
+    .index("by_owner", ["ownerType", "ownerId"])
+    .index("by_deleted", ["deletedAt"]),
 
   // One-use tickets for browser upload/download (issued via RPC, redeemed via HTTP).
   fileTickets: defineTable({

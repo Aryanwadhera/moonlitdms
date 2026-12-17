@@ -195,6 +195,32 @@ describe("wipe", () => {
   });
 });
 
+describe("wipe revert", () => {
+  it("restores status and binding when a done wipe later fails via COMMAND", async () => {
+    const id = await bound();
+    await t.mutation(internal.mdm.sync.ingest, {
+      provider: "fake",
+      device: { name: NAME, serial: "S", apps: [], nonCompliance: [], lastStatusReportAt: Date.now() - 3600_000 },
+    });
+    const r = await request(id, "wipe", { afterStatus: "retired" });
+    await confirm(r.commandId, r.confirmPhrase);
+    await settle();
+    const wiped = (await getDevice(t, id))!;
+    expect(wiped.status).toBe("retired");
+    expect(wiped.mdmDeviceName).toBeUndefined();
+    const c = await cmd(r.commandId);
+    expect(c.params).toMatchObject({ prevStatus: "deployed", prevMdmDeviceName: NAME });
+    // The wipe call may return no operation id; give it one so the COMMAND notification can match.
+    await t.run((ctx) => ctx.db.patch(r.commandId, { providerOperation: "operations/wipe1" }));
+    await t.mutation(internal.mdm.commands.onOperation, { operation: "operations/wipe1", done: true, error: "wipe failed" });
+    const d = (await getDevice(t, id))!;
+    expect(d).toMatchObject({ status: "deployed", mdmDeviceName: NAME });
+    expect(d.retiredAt).toBeUndefined();
+    expect((await cmd(r.commandId)).status).toBe("failed");
+    expect((await dump(t)).auditLog.map((a: any) => a.action)).toContain("mdm.command.wipe.reverted");
+  });
+});
+
 describe("COMMAND notifications", () => {
   it("an operation error flips a done command to failed", async () => {
     const id = await bound();

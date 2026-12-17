@@ -28,7 +28,7 @@ export async function verifyPubsubAuth(req: Request, deps: PubsubDeps = {}): Pro
   const m = /^Bearer\s+(\S+)$/i.exec(req.headers.get("authorization") ?? "");
   if (!m) return false;
   try {
-    const { payload } = await jwtVerify(m[1], deps.jwks ?? defaultJwks(), { issuer: ISSUERS, audience });
+    const { payload } = await jwtVerify(m[1], deps.jwks ?? defaultJwks(), { issuer: ISSUERS, audience, algorithms: ["RS256"] });
     return payload.email === email && payload.email_verified === true;
   } catch {
     return false;

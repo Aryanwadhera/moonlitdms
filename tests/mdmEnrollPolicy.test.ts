@@ -27,6 +27,15 @@ describe("connect", () => {
     expect(fakeState.policies.has("passport-kiosk-v1")).toBe(true);
   });
 
+  it("refuses to re-point a connected enterprise unless reconnect is true", async () => {
+    await connect(t);
+    const cb = "https://mymoonlit.example/s";
+    await expect(t.action(internal.mdm.connect.start, { actor: admin, args: { callbackUrl: cb } })).rejects.toThrow(/already connected/);
+    await expect(t.action(internal.mdm.connect.finish, { actor: admin, args: { enterpriseToken: "tok2" } })).rejects.toThrow(/already connected/);
+    await t.action(internal.mdm.connect.start, { actor: admin, args: { callbackUrl: cb, reconnect: true } });
+    expect((await t.action(internal.mdm.connect.finish, { actor: admin, args: { enterpriseToken: "tok2", reconnect: true } })).enterpriseName).toBe("enterprises/fake");
+  });
+
   it("status: keyAgeDays comes only from AMAPI_KEY_CREATED_AT", async () => {
     const env = (globalThis as any).process.env;
     expect((await t.query(internal.mdm.status.status, { actor: admin, args: {} })).keyAgeDays).toBeUndefined();

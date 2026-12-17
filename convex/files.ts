@@ -31,6 +31,20 @@ async function assertOwner(ctx: QueryCtx, deviceId: Id<"devices">, ownerType: Do
   if (!row || row.deviceId !== deviceId) bad();
 }
 
+const FILE_NAME_INPUT_MAX = 1000;
+const FILE_NAME_MAX = 200;
+
+/** Accepts up to 1000 characters and stores at most 200, keeping the extension. */
+export function storedFileName(raw: string): string {
+  const name = raw.trim();
+  if (!name) fail("VALIDATION", "File name is required");
+  if (name.length > FILE_NAME_INPUT_MAX) fail("VALIDATION", `File name must be at most ${FILE_NAME_INPUT_MAX} characters`);
+  if (name.length <= FILE_NAME_MAX) return name;
+  const dot = name.lastIndexOf(".");
+  const ext = dot > 0 && name.length - dot <= 20 ? name.slice(dot) : "";
+  return name.slice(0, FILE_NAME_MAX - ext.length) + ext;
+}
+
 export const createUploadTicket = internalMutation({
   args: {
     actor: vActor,
@@ -52,7 +66,7 @@ export const createUploadTicket = internalMutation({
     if (!Number.isInteger(args.size) || args.size < 1 || args.size > LIMITS.fileBytes) {
       fail("VALIDATION", `File size must be between 1 byte and ${LIMITS.fileBytes / 1024 / 1024} MB`);
     }
-    if (!args.fileName.trim()) fail("VALIDATION", "File name is required");
+    const fileName = storedFileName(args.fileName);
     await assertOwner(ctx, args.deviceId, args.ownerType, args.ownerId);
 
     const site = process.env.CONVEX_SITE_URL;
@@ -61,7 +75,7 @@ export const createUploadTicket = internalMutation({
       purpose: "upload",
       ttlMs: LIMITS.fileTicketTtlMs,
       actor,
-      pending: { ...args, mime },
+      pending: { ...args, fileName, mime },
     });
     return { uploadUrl: `${site}/files/upload?t=${token}`, expiresAt };
   },
@@ -120,6 +134,17 @@ export const redeemTicket = internalMutation({
   },
 });
 
+// Read-only check of an upload ticket (no state change). The ticket is only spent by redeemTicket.
+export const peekUploadTicket = internalQuery({
+  args: { jti: v.string() },
+  handler: async (ctx, { jti }) => {
+    const t = await ctx.db.query("fileTickets").withIndex("by_jti", (q) => q.eq("jti", jti)).first();
+    if (!t || t.purpose !== "upload" || t.usedAt || t.expiresAt < Date.now()) fail("UNAUTHENTICATED", "This link is invalid or has expired");
+    if (!t.pending) fail("INTERNAL", "Ticket is missing upload details");
+    return { mime: t.pending.mime, size: t.pending.size };
+  },
+});
+
 export const recordUpload = internalMutation({
   args: { jti: v.string(), storageId: v.id("_storage"), iv: v.string(), keyVersion: v.number() },
   handler: async (ctx, a) => {
@@ -175,14 +200,17 @@ export const uploadHttp = httpAction(async (ctx, request) => {
   try {
     const token = new URL(request.url).searchParams.get("t") ?? "";
     const { jti } = await verifyTicket(token, "upload");
-    const ticket = await ctx.runMutation(internal.files.redeemTicket, { jti, purpose: "upload" });
-    const pending = ticket.pending;
-    if (!pending) fail("INTERNAL", "Ticket is missing upload details");
-
+    // Validate content-type and declared size before spending the ticket, so a bad request can be retried.
+    const peek = await ctx.runQuery(internal.files.peekUploadTicket, { jti });
     const contentType = (request.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
-    if (contentType !== pending.mime) fail("VALIDATION", "File type does not match the ticket");
+    if (contentType !== peek.mime) fail("VALIDATION", "File type does not match the ticket");
+    const declared = request.headers.get("content-length");
+    if (declared !== null && Number(declared) !== peek.size) fail("VALIDATION", "File size does not match the ticket");
     const bytes = new Uint8Array(await request.arrayBuffer());
-    if (bytes.length !== pending.size) fail("VALIDATION", "File size does not match the ticket");
+    if (bytes.length !== peek.size) fail("VALIDATION", "File size does not match the ticket");
+
+    // Redeem is one mutation that checks usedAt, so the ticket stays single use under concurrency.
+    await ctx.runMutation(internal.files.redeemTicket, { jti, purpose: "upload" });
 
     const enc = await encryptBytes(bytes);
     const storageId = await ctx.storage.store(new Blob([enc.data as BlobPart], { type: "application/octet-stream" }));

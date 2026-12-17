@@ -6,7 +6,7 @@ import { audit } from "../lib/audit";
 import { fail } from "../lib/errors";
 import { DEFAULT_POLICY_KEY, ensurePolicySeeded } from "./policies";
 import { getProvider, providerName } from "./provider";
-import { getSettings, viaProvider } from "./util";
+import { connectedEnterprise, getSettings, viaProvider } from "./util";
 import { processEnv } from "./env";
 
 export function assertCallbackOnOrigin(callbackUrl: string, origin: string | undefined) {
@@ -24,7 +24,7 @@ export const readSettings = internalQuery({
   args: {},
   handler: async (ctx) => {
     const s = await getSettings(ctx);
-    return s ? { _id: s._id, enterpriseName: s.enterpriseName, signupUrlName: s.signupUrlName } : null;
+    return s ? { _id: s._id, enterpriseName: s.enterpriseName, signupUrlName: s.signupUrlName, connected: !!connectedEnterprise(s) } : null;
   },
 });
 
@@ -55,8 +55,10 @@ export const saveEnterprise = internalMutation({
 });
 
 export const start = internalAction({
-  args: { actor: vActor, args: v.object({ callbackUrl: v.string() }) },
+  args: { actor: vActor, args: v.object({ callbackUrl: v.string(), reconnect: v.optional(v.boolean()) }) },
   handler: async (ctx, { actor, args }): Promise<{ signupUrl: string }> => {
+    const cur: { connected: boolean } | null = await ctx.runQuery(internal.mdm.connect.readSettings, {});
+    if (cur?.connected && args.reconnect !== true) fail("CONFLICT", "MDM is already connected. Pass reconnect: true to connect a different enterprise.");
     assertCallbackOnOrigin(args.callbackUrl, processEnv().MYMOONLIT_ORIGIN);
     const { signupUrl, signupUrlName } = await viaProvider(() => getProvider().createSignupUrl({ callbackUrl: args.callbackUrl }));
     await ctx.runMutation(internal.mdm.connect.saveSignup, { actor, signupUrlName });
@@ -65,11 +67,12 @@ export const start = internalAction({
 });
 
 export const finish = internalAction({
-  args: { actor: vActor, args: v.object({ enterpriseToken: v.string() }) },
+  args: { actor: vActor, args: v.object({ enterpriseToken: v.string(), reconnect: v.optional(v.boolean()) }) },
   handler: async (ctx, { actor, args }): Promise<{ enterpriseName: string }> => {
     const provider = providerName();
-    const s: { signupUrlName?: string } | null = await ctx.runQuery(internal.mdm.connect.readSettings, {});
+    const s: { signupUrlName?: string; connected: boolean } | null = await ctx.runQuery(internal.mdm.connect.readSettings, {});
     if (!args.enterpriseToken.trim()) fail("VALIDATION", "enterpriseToken is required");
+    if (s?.connected && args.reconnect !== true) fail("CONFLICT", "MDM is already connected. Pass reconnect: true to connect a different enterprise.");
     // The fake provider accepts any signup name; amapi needs the one stored by connect.start.
     const signupUrlName = s?.signupUrlName ?? (provider === "fake" ? "signupUrls/fake0001" : undefined);
     if (!signupUrlName) fail("BAD_REQUEST", "Start the connection first (mdm.connect.start)");

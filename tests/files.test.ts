@@ -218,14 +218,35 @@ test("CORS: preflight and headers only on the file routes, restricted to MYMOONL
     expect(await hmacHex("8912")).toMatch(/^[0-9a-f]{64}$/);
   });
 
+  test("hmacHex uses its own key (not rotated with FIELDS) and fails closed on a bad length", async () => {
+    const before = await hmacHex("8912");
+    const fields = process.env.DMS_FIELDS_KEY;
+    process.env.DMS_FIELDS_KEY = b64encode(crypto.getRandomValues(new Uint8Array(32)));
+    try {
+      expect(await hmacHex("8912")).toBe(before);
+    } finally {
+      process.env.DMS_FIELDS_KEY = fields;
+    }
+    const key = process.env.DMS_ICCID_HMAC_KEY!;
+    process.env.DMS_ICCID_HMAC_KEY = b64encode(new Uint8Array(16));
+    try {
+      await expect(hmacHex("x")).rejects.toMatchObject({ data: { code: "INTERNAL" } });
+    } finally {
+      process.env.DMS_ICCID_HMAC_KEY = key;
+    }
+  });
+
   test("a missing key fails closed, and old key versions can still be read after rotation", async () => {
     const oldKey = process.env.DMS_FIELDS_KEY!;
     const sealed = await seal("secret-value");
 
     delete process.env.DMS_FIELDS_KEY;
     await expect(seal("x")).rejects.toMatchObject({ data: { code: "INTERNAL" } });
-    await expect(hmacHex("x")).rejects.toMatchObject({ data: { code: "INTERNAL" } });
     process.env.DMS_FIELDS_KEY = oldKey;
+    const hk = process.env.DMS_ICCID_HMAC_KEY;
+    delete process.env.DMS_ICCID_HMAC_KEY;
+    await expect(hmacHex("x")).rejects.toMatchObject({ data: { code: "INTERNAL" } });
+    process.env.DMS_ICCID_HMAC_KEY = hk;
 
     // rotate: new current key at version 2, old key kept as _V1
     process.env.DMS_KEY_VERSION = "2";
@@ -246,3 +267,26 @@ test("CORS: preflight and headers only on the file routes, restricted to MYMOONL
     process.env.DMS_FILES_KEY = badKey;
   });
 }
+
+test("a bad content-type or size does not spend the ticket; a good retry works; the ticket is then single use", async () => {
+  const { t, deviceId } = await setup();
+  const { uploadUrl } = await ticketFor(t, deviceId);
+  expect((await upload(t, uploadUrl, "hello world", "image/png")).status).toBe(400);
+  expect((await upload(t, uploadUrl, "short", "application/pdf")).status).toBe(400);
+  expect((await upload(t, uploadUrl, "hello world", "application/pdf")).status).toBe(200);
+  expect((await upload(t, uploadUrl, "hello world", "application/pdf")).status).toBe(401);
+});
+
+test("fileName: up to 1000 chars accepted, stored at 200 keeping the extension; over 1000 refused", async () => {
+  const { t, deviceId } = await setup();
+  const { uploadUrl } = await ticketFor(t, deviceId, { fileName: "a".repeat(900) + ".pdf" });
+  const up = await upload(t, uploadUrl, "hello world", "application/pdf");
+  expect(up.status).toBe(200);
+  const name = await t.run(async (ctx) => (await ctx.db.query("deviceFiles").collect())[0].fileName);
+  expect(name).toHaveLength(200);
+  expect(name.endsWith(".pdf")).toBe(true);
+  const r = await rpc(t, "files.createUploadTicket", {
+    deviceId, ownerType: "device", ownerId: deviceId, kind: "receipt", fileName: "a".repeat(1001), mime: "application/pdf", size: 11,
+  });
+  expect(r.json.error.code).toBe("VALIDATION");
+});

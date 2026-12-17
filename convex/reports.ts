@@ -3,6 +3,7 @@ import type { Id } from "./_generated/dataModel";
 import { internalQuery } from "./_generated/server";
 import { vActor } from "./lib/actor";
 import { fail } from "./lib/errors";
+import { assertWithinCap } from "./lib/scan";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SCAN_CAP = 5000;
@@ -56,13 +57,16 @@ export const expiring = internalQuery({
 export const summary = internalQuery({
   args: { actor: vActor, args: v.object({}) },
   handler: async (ctx) => {
-    const devices = await ctx.db.query("devices").take(SCAN_CAP);
+    const devices = assertWithinCap(await ctx.db.query("devices").order("asc").take(SCAN_CAP + 1), SCAN_CAP);
     const byStatus: Record<string, number> = {};
     const byType: Record<string, number> = {};
     const byPurpose: Record<string, number> = {};
     const byLocationId = new Map<string, number>();
     const insured = new Set<string>(
-      (await ctx.db.query("deviceInsurance").withIndex("by_status_end", (q) => q.eq("status", "active")).take(SCAN_CAP)).map((i) => i.deviceId),
+      assertWithinCap(
+        await ctx.db.query("deviceInsurance").withIndex("by_status_end", (q) => q.eq("status", "active")).take(SCAN_CAP + 1),
+        SCAN_CAP,
+      ).map((i) => i.deviceId),
     );
     let withoutInsurance = 0;
     const bump = (m: Record<string, number>, k: string) => (m[k] = (m[k] ?? 0) + 1);
