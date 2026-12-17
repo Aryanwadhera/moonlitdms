@@ -177,15 +177,48 @@ Ticket redemption, called by the browser:
 - **`mdm.enroll.revoke`**: args `{ enrollmentId }`.
 - **`mdm.snapshot.get`**: args `{ deviceId }`.
 - **`mdm.unmatched.list`** / **`mdm.unmatched.resolve`**: args `{ id, deviceId | "ignore" }`.
-- **`mdm.command.request`**
-  - args: `{ deviceId, type, reason, params? }`
-  - returns `{ commandId, confirmDeadline, confirmPhrase }`. `confirmPhrase` is the asset tag, or `WIPE <assetTag>` for a wipe.
-- **`mdm.command.confirm`**
-  - args: `{ commandId, phrase }`
-  - The confirm must come from the **same `sub`** within 2 minutes, with a matching phrase. Only then is the command sent to the provider.
-- **`mdm.command.cancel`** / **`mdm.command.list`**: args `{ deviceId }`.
+- **Commands (every provider: `agent`, `amapi`, `fake`).** The tiers and the approval rule are in `docs/AGENT.md` section 2, and the server enforces them.
+  - **`mdm.command.request`**
+    - args: `{ deviceId, type, reason, params?, phrase? }`
+    - `safe`: queued at once and returns `{ commandId, status: "pending" }`.
+    - `standard` and `protective`: `phrase` must equal the asset tag. Returns `{ commandId, status: "pending" }`.
+    - `destructive`: `phrase` must equal `"<TYPE> <assetTag>"` (for example `WIPE ML-0007`). Returns `{ commandId, status: "awaiting_approval", approvalDeadline }`.
+  - **`mdm.command.approve`**
+    - args: `{ commandId, phrase, selfApproveReason? }`
+    - `phrase` = the asset tag. The approver must be a **different** admin or owner.
+    - Break-glass self-approval: only when the requester is `staff_owner`, the token carries `soleAdmin: true`, 15 minutes have passed since the request, and `selfApproveReason` is given.
+  - **`mdm.command.reject`**: args `{ commandId, reason }`.
+  - **`mdm.command.cancel`**: args `{ commandId }`, for the requester or any admin.
+  - **`mdm.command.list`**: args `{ deviceId?, status?, cursor? }`.
+  - **`mdm.approvals.pending`**: returns the destructive requests waiting for approval, with device, requester, reason and deadline.
+  - The old `mdm.command.confirm` is **removed**. Approval replaces it.
+- **Agent enrollment and catalog** (provider `agent`):
+  - **`agent.enroll.create`**
+    - args: `{ deviceId?, purpose?, policyKey? }`
+    - returns `{ qrPayload, adbSteps, expiresAt }`. Shown once and never stored; only a hash of the token is kept.
+  - **`agent.enroll.revoke`**: args `{ enrollmentId }`.
+  - **`agent.catalog.list`**: apps, with their versions.
+  - **`agent.catalog.createUpload`**
+    - args: `{ packageName, versionCode, versionName, sha256, signingCertSha256, isAgent? }`
+    - returns `{ uploadUrl }`, a Convex storage upload URL that accepts APKs up to 100 MB.
+  - **`agent.catalog.finalize`**
+    - args: `{ uploadId, storageId }`
+    - The server re-hashes the stored blob. It rejects the APK on a SHA-256 mismatch, or when the signing cert differs from that package's earlier versions.
+  - **`agent.catalog.setRelease`**: args `{ appId, versionCode, channel: "stable" | "test" }`.
+  - Uploading, finalizing and releasing a **new version of an existing catalog app** is `standard`. **Adding a new package**, or changing the agent's own signing cert, is `destructive`, so it goes through approval.
+- **Policies** (agent):
+  - **`agent.policy.list`** / **`agent.policy.get`**: args `{ key }`.
+  - **`agent.policy.propose`**: args `{ key, body, reason }`. Creates a destructive `policy_change` request that waits for approval. Approving it bumps the version and pushes it to every device on that policy.
+  - **`agent.policy.assign`**: args `{ deviceId, key }`. `standard` when the device has no policy yet, `destructive` otherwise.
+- **API keys** (portal only):
+  - **`apiKeys.create`**: args `{ name, scopes, expiresAt? }`. Returns `{ key }`, shown **once**.
+  - **`apiKeys.list`** / **`apiKeys.revoke`**: args `{ keyId }`.
+- **RPC token additions** (section 1):
+  - `via: "portal"` (required for protective and destructive ops and for approvals).
+  - `soleAdmin?: boolean`: MyMoonlit sets it to true only when the actor is `staff_owner` and no other active `staff_owner` or `staff_admin` exists.
 
 MDM webhook (not part of the RPC): `POST /mdm/pubsub`. It accepts Google Pub/Sub push with a Google-signed OIDC token, whose audience is `AMAPI_PUBSUB_AUDIENCE` and whose email is `AMAPI_PUBSUB_SERVICE_ACCOUNT`.
+
 
 ## 5. Reference client (MyMoonlit side, Convex action)
 
