@@ -129,7 +129,7 @@ internal class PanelView(
         col.addView(Brand.button(ctx, "Back to Passport OS", primary = true) { onBack() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Brand.dp(ctx, 88)).apply { topMargin = Brand.dp(ctx, 28) })
         val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
         row.addView(Brand.button(ctx, "Sync now") { onSync() }, LinearLayout.LayoutParams(0, Brand.dp(ctx, 56), 1f).apply { rightMargin = Brand.dp(ctx, 8) })
-        row.addView(Brand.button(ctx, "Staff exit") { onStaffExit() }, LinearLayout.LayoutParams(0, Brand.dp(ctx, 56), 1f).apply { leftMargin = Brand.dp(ctx, 8) })
+        row.addView(Brand.button(ctx, "Exit kiosk") { onStaffExit() }, LinearLayout.LayoutParams(0, Brand.dp(ctx, 56), 1f).apply { leftMargin = Brand.dp(ctx, 8) })
         col.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Brand.dp(ctx, 16) })
         col.addView(message, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Brand.dp(ctx, 16) })
         view = Brand.scroll(ctx, col)
@@ -145,7 +145,11 @@ internal class PanelView(
     }
 }
 
-/** Support mode screen: time left, Settings, Wi-Fi, sync, return to kiosk, lock now. */
+/**
+ * The unlocked screen, shown by the agent's own HOME while the kiosk is unlocked: who unlocked it and when it relocks,
+ * Lock now / Extend, quick Settings and Wi-Fi buttons, and a grid of every launchable app (the normal Android OS).
+ * The agent stays the preferred HOME, so a Home press from any app lands here and is always usable.
+ */
 internal class SupportView(
     private val ctx: Context,
     private val revoked: () -> Boolean,
@@ -155,21 +159,29 @@ internal class SupportView(
     private val onReenroll: () -> Unit,
     private val onReturn: () -> Unit,
     private val onLockNow: () -> Unit,
+    private val onExtend: () -> Unit,
 ) {
-    private val clock = Brand.text(ctx, "", 44f, face = Brand.SANS_LIGHT)
+    private val banner = Brand.text(ctx, "", 24f, face = Brand.SANS_LIGHT)
+    private val clock = Brand.text(ctx, "", 40f, face = Brand.SANS_LIGHT)
     private val note = Brand.text(ctx, "", 16f, Brand.MUTED)
     private val buttons = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+    private val grid = android.widget.GridLayout(ctx).apply { columnCount = COLUMNS }
     private var wasRevoked: Boolean? = null
+    private var appsLoadedAt = 0L
+    private var loading = false
+    private val ui = android.os.Handler(android.os.Looper.getMainLooper())
     val view: View
 
     init {
         val col = Brand.page(ctx)
-        col.gravity = Gravity.CENTER
-        col.addView(Brand.dot(ctx, 40))
-        col.addView(Brand.text(ctx, "Support mode", 26f, face = Brand.SANS_LIGHT))
+        col.gravity = Gravity.CENTER_HORIZONTAL
+        col.addView(Brand.dot(ctx, 36))
+        col.addView(banner)
         col.addView(clock)
-        col.addView(note, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = Brand.dp(ctx, 16) })
+        col.addView(note, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = Brand.dp(ctx, 12) })
         col.addView(buttons, LinearLayout.LayoutParams(Brand.dp(ctx, 420), ViewGroup.LayoutParams.WRAP_CONTENT))
+        col.addView(Brand.text(ctx, "Apps", 18f, Brand.MUTED).apply { setPadding(0, Brand.dp(ctx, 20), 0, Brand.dp(ctx, 8)) })
+        col.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         view = Brand.scroll(ctx, col)
     }
 
@@ -177,19 +189,64 @@ internal class SupportView(
         buttons.addView(Brand.button(ctx, label, primary, action), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Brand.dp(ctx, if (primary) 64 else 52)).apply { topMargin = Brand.dp(ctx, 10) })
     }
 
-    fun render(remainingMs: Long) {
+    fun render(remainingMs: Long, bannerText: String, nowMs: Long) {
+        banner.text = bannerText
         clock.text = SupportTiming.clock(remainingMs)
         val r = revoked()
-        note.text = if (r) "Needs re-enrollment: the server no longer recognizes this agent. The kiosk keeps running with the last policy." else "The tablet locks again when the timer ends. Restrictions stay on."
+        note.text = if (r) "Needs re-enrollment: the server no longer recognizes this agent. The kiosk keeps running with the last policy." else "Restrictions stay on. The tablet locks again when the timer ends."
         if (wasRevoked != r) {
             wasRevoked = r
             buttons.removeAllViews()
+            addButton("Lock now", primary = true) { onLockNow() }
+            addButton("Extend") { onExtend() }
             addButton("Settings") { onSettings() }
             addButton("Wi-Fi settings") { onWifi() }
             addButton("Sync now") { onSync() }
             if (r) addButton("Re-enroll this device") { onReenroll() }
             addButton("Return to kiosk") { onReturn() }
-            addButton("Lock now", primary = true) { onLockNow() }
         }
+        if (!loading && nowMs - appsLoadedAt > APPS_REFRESH_MS) loadApps(nowMs)
+    }
+
+    /** Resolves the launchable apps off the UI thread, then fills the grid. */
+    private fun loadApps(nowMs: Long) {
+        loading = true
+        appsLoadedAt = nowMs
+        Thread {
+            val pm = ctx.packageManager
+            val q = android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+            val infos = runCatching { pm.queryIntentActivities(q, 0) }.getOrDefault(emptyList())
+            val entries = infos.map { AppEntry(it.activityInfo.packageName, it.loadLabel(pm).toString()) }
+            val picked = AppGrid.select(entries, ctx.packageName)
+            val icons = picked.associate { e -> e.pkg to runCatching { pm.getApplicationIcon(e.pkg) }.getOrNull() }
+            ui.post {
+                loading = false
+                grid.removeAllViews()
+                for (e in picked) grid.addView(cell(e, icons[e.pkg]))
+            }
+        }.start()
+    }
+
+    private fun cell(e: AppEntry, icon: android.graphics.drawable.Drawable?): View {
+        val c = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(Brand.dp(ctx, 6), Brand.dp(ctx, 8), Brand.dp(ctx, 6), Brand.dp(ctx, 8))
+            setOnClickListener {
+                val i = ctx.packageManager.getLaunchIntentForPackage(e.pkg)
+                if (i != null) runCatching { ctx.startActivity(i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            }
+        }
+        c.addView(android.widget.ImageView(ctx).apply { setImageDrawable(icon) }, LinearLayout.LayoutParams(Brand.dp(ctx, 56), Brand.dp(ctx, 56)))
+        c.addView(Brand.text(ctx, e.label, 13f).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END })
+        c.layoutParams = android.widget.GridLayout.LayoutParams(android.widget.GridLayout.spec(android.widget.GridLayout.UNDEFINED, 1f), android.widget.GridLayout.spec(android.widget.GridLayout.UNDEFINED, 1f)).apply {
+            width = 0
+        }
+        return c
+    }
+
+    private companion object {
+        const val COLUMNS = 5
+        const val APPS_REFRESH_MS = 30_000L
     }
 }

@@ -70,6 +70,11 @@ class AgentStore(private val kv: KvStore) {
         get() = kv.getString("revoked") == "1"
         set(v) = kv.putString("revoked", if (v) "1" else null)
 
+    /** Normalized exit codes (JSON array) from the last policy fetch. Null means not fetched yet; "[]" means none. */
+    var supportCodesJson: String?
+        get() = kv.getString("supportCodesJson")
+        set(v) = kv.putString("supportCodesJson", v)
+
     /** Support PIN verifier from `GET /agent/v1/policy` (`supportPin`), raw JSON. Null means support exit disabled. */
     var supportPinJson: String?
         get() = kv.getString("supportPinJson")
@@ -122,6 +127,17 @@ class AgentStore(private val kv: KvStore) {
     var supportBy: String?
         get() = kv.getString("supportBy")
         set(v) = kv.putString("supportBy", v)
+    /** Which code opened the session (for telemetry and the banner); label is "MyMoonlit admin" for remote. */
+    var supportCodeId: String?
+        get() = kv.getString("supportCodeId")
+        set(v) = kv.putString("supportCodeId", v)
+    var supportCodeLabel: String?
+        get() = kv.getString("supportCodeLabel")
+        set(v) = kv.putString("supportCodeLabel", v)
+    /** Minutes of the current session; "Extend" adds the same amount again. */
+    var supportMinutes: Int
+        get() = kv.getString("supportMinutes")?.toIntOrNull() ?: 0
+        set(v) = kv.putString("supportMinutes", v.toString())
     var supportBootId: String?
         get() = kv.getString("supportBootId")
         set(v) = kv.putString("supportBootId", v)
@@ -177,7 +193,7 @@ class AgentStore(private val kv: KvStore) {
             "dmsUrl", "agentDeviceId", "assetTag", "pendingDmsUrl", "pendingEnrollToken", "policyJson",
             "policyVersion", "policyVersionApplied", "appliedRestrictions", "lostMode", "lostMessage", "lostPhone",
             "supportUntil", "catalogPackages", "errors", "revoked", "supportPinJson", "deviceName", "kioskAppJson",
-            "supportStartedAt", "supportBy", "supportBootId", "pendingSupportSession",
+            "supportStartedAt", "supportBy", "supportCodesJson", "supportCodeId", "supportCodeLabel", "supportMinutes", "supportBootId", "pendingSupportSession",
         ).forEach { kv.putString(it, null) }
     }
 

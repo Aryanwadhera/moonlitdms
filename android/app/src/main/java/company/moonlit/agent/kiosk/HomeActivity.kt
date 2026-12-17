@@ -30,7 +30,7 @@ import company.moonlit.agent.sync.AgentService
  *  - at boot it shows the startup splash once, then starts the kiosk app in lock task;
  *  - while the kiosk app is not installed it shows the Setup screen (the agent installs the kiosk app on its own);
  *  - a Home press while the kiosk runs shows the read-only Device panel (no PIN);
- *  - during a support session it is the support screen.
+ *  - while unlocked it is the unlocked home screen (banner, Lock now / Extend, grid of apps).
  * There is no web page anywhere: the kiosk is always a native app.
  */
 class HomeActivity : AppCompatActivity() {
@@ -79,6 +79,7 @@ class HomeActivity : AppCompatActivity() {
             onReenroll = { startActivity(Intent(this, EnrollActivity::class.java)) },
             onReturn = { Kiosk.launch(this, graph.policy()) },
             onLockNow = { SupportSession.end(this) },
+            onExtend = { SupportSession.extend(this); route() },
         )
         for (v in listOf(statusPage, setup.view, panel.view, support.view)) {
             v.visibility = View.GONE
@@ -171,13 +172,12 @@ class HomeActivity : AppCompatActivity() {
     // ---- actions ----
 
     private fun openPin() {
-        // No support PIN from the server means the support exit is disabled: the gesture does nothing.
-        if (graph.supportPin() == null) return
+        // With no exit code the PIN screen itself explains how to get one.
         startActivity(Intent(this, PinActivity::class.java), Kiosk.startOptions(this))
     }
 
     private fun staffExit() {
-        if (HomeRouter.staffExitNeedsPin(graph.supportPin() != null)) openPin() else panel.say(HomeRouter.NO_PIN_MESSAGE)
+        if (HomeRouter.exitNeedsCode(graph.supportCodes().isNotEmpty())) openPin() else panel.say(HomeRouter.NO_CODE_MESSAGE)
     }
 
     private fun syncNow() {
@@ -243,7 +243,10 @@ class HomeActivity : AppCompatActivity() {
                 if (left <= 0) {
                     SupportSession.end(this)
                 } else {
-                    support.render(left)
+                    // Lock task is off while unlocked (the allowlist is empty); stop it here too in case this task was pinned.
+                    runCatching { stopLockTask() }
+                    val who = store.supportCodeLabel ?: if (store.supportBy == "remote") SupportTiming.REMOTE_LABEL else SupportCodes.DEVICE_LABEL
+                    support.render(left, SupportTiming.unlockedText(who, store.supportUntil), now)
                     handler.postDelayed(routeRunnable, 1_000)
                 }
             }

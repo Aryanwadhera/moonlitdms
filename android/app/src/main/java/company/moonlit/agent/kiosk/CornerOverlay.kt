@@ -28,7 +28,7 @@ class CornerOverlay(private val ctx: Context) {
         val size = (72 * ctx.resources.displayMetrics.density).toInt()
         val v = View(ctx)
         v.setOnTouchListener { _, ev ->
-            if (ev.action == MotionEvent.ACTION_DOWN && detector.onTap(System.currentTimeMillis()) && ctx.graph.supportPin() != null) {
+            if (ev.action == MotionEvent.ACTION_DOWN && detector.onTap(System.currentTimeMillis())) {
                 ctx.startActivity(
                     Intent(ctx, PinActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                     Kiosk.lockTaskOptions(),

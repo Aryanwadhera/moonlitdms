@@ -36,7 +36,7 @@ class UnauthorizedException(message: String, val code: String? = null) : DmsExce
 
 data class RegisterResult(val agentDeviceId: String, val deviceId: String?, val assetTag: String?, val deviceName: String?, val pollSeconds: Int, val heartbeatSeconds: Int)
 /** `GET /agent/v1/policy`: the policy plus the support PIN verifier (absent means the support exit is disabled). */
-data class PolicyFetch(val version: Long, val policy: JSONObject, val supportPin: JSONObject?, val kioskApp: KioskApp? = null)
+data class PolicyFetch(val version: Long, val policy: JSONObject, val supportPin: JSONObject?, val kioskApp: KioskApp? = null, val supportPins: org.json.JSONArray? = null)
 data class HeartbeatResult(val policyVersion: Long?, val commands: List<Command>, val kioskAppVersionCode: Long? = null)
 data class AppRelease(val url: String, val sha256: String, val versionCode: Long, val packageName: String, val signingCertSha256: String)
 
@@ -99,7 +99,7 @@ class DmsClient(
         val json = signedGet("/agent/v1/policy")
         val policy = json.optJSONObject("policy") ?: JSONObject()
         val kioskApp = KioskApp.parse(json.optJSONObject("kioskApp") ?: policy.optJSONObject("kioskApp"))
-        return PolicyFetch(json.optLong("version", 0), policy, json.optJSONObject("supportPin"), kioskApp)
+        return PolicyFetch(json.optLong("version", 0), policy, json.optJSONObject("supportPin"), kioskApp, json.optJSONArray("supportPins"))
     }
 
     suspend fun appRelease(appId: String, versionCode: Long): AppRelease {
