@@ -77,7 +77,7 @@ describe("C1 command label and requestedByName", () => {
 describe("C2 support_session", () => {
   it("is protective, validates minutes, needs the portal, and is delivered with its params", async () => {
     const a = await enrolledAgent(t);
-    for (const minutes of [4, 31, 5.5, "10", undefined]) {
+    for (const minutes of [4, 241, 5.5, "10", undefined]) {
       await expect(issue(a.deviceId, "support_session", { params: { minutes }, phrase: a.assetTag })).rejects.toThrow(/minutes/);
     }
     await expect(issue(a.deviceId, "support_session", { params: { minutes: 10 }, phrase: "WRONG" })).rejects.toThrow();

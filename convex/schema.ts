@@ -92,6 +92,18 @@ export default defineSchema({
     notes: v.optional(v.string()),
     createdAt: v.number(),
     archivedAt: v.optional(v.number()),
+    // Store exit codes (docs/AGENT.md section 7): PBKDF2 hashes computed by MyMoonlit, max 5. Never returned by locations.* except as id/label.
+    exitCodes: v.optional(
+      v.array(
+        v.object({
+          id: v.string(),
+          label: v.string(),
+          pin: v.object({ alg: v.string(), iterations: v.number(), salt: v.string(), hash: v.string() }),
+          createdAt: v.number(),
+          createdBySub: v.string(),
+        }),
+      ),
+    ),
   }).index("by_name", ["name"]),
 
   // Insurance is per device (founder decision 2026-12-17). One `active` row per device; older rows are history.

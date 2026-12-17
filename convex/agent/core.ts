@@ -310,10 +310,17 @@ export const policyFor = internalQuery({
     if (!p) fail("NOT_FOUND", "Policy not found");
     // The version changes whenever the policy or this device's support PIN changes, so the agent refetches.
     const kioskApp = await stableAppFor(ctx, (p.body as { kiosk?: { package?: string } } | undefined)?.kiosk?.package);
+    // supportPins: the device's own PIN plus the exit codes of its current location. supportPin stays for agent < 1.2.
+    const supportPins: { id: string; label: string; alg: string; iterations: number; salt: string; hash: string }[] = [];
+    if (ad.supportPin) supportPins.push({ id: "device", label: "Device PIN", ...ad.supportPin });
+    const device = await ctx.db.get(ad.deviceId);
+    const loc = device?.locationId ? await ctx.db.get(device.locationId) : null;
+    for (const c of loc?.exitCodes ?? []) supportPins.push({ id: c.id, label: c.label, ...c.pin });
     return {
       version: effectiveVersion(p.version, ad),
       policy: stripPin(p.body),
       ...(ad.supportPin ? { supportPin: ad.supportPin } : {}),
+      supportPins,
       ...(kioskApp ? { kioskApp } : {}),
     };
   },
@@ -449,7 +456,12 @@ export const heartbeat = internalMutation({
         targetType: "agentDevice",
         targetId: ad._id,
         deviceId: device._id,
-        meta: { startedAt: t.supportSession.startedAt, until: t.supportSession.until },
+        meta: {
+          startedAt: t.supportSession.startedAt,
+          until: t.supportSession.until,
+          minutes: Math.max(0, Math.round((t.supportSession.until - t.supportSession.startedAt) / 60_000)),
+          ...(t.supportSession.codeLabel ? { codeLabel: t.supportSession.codeLabel } : {}),
+        },
       });
     }
     const kioskApp = await stableAppFor(ctx, kioskPkg);

@@ -19,6 +19,22 @@ export function validateSupportPin(raw: unknown, what = "pin"): SupportPin {
   return { alg: PIN_ALG, iterations: PIN_ITERATIONS, salt: p.salt as string, hash: p.hash as string };
 }
 
+export const EXIT_CODE_MIN_ITERATIONS = 100_000;
+export const MAX_EXIT_CODES = 5;
+
+/** Exit-code PIN: like validateSupportPin but iterations may be any integer >= 100000 (the plaintext never arrives, so anything of another shape is refused). */
+export function validateExitPin(raw: unknown): SupportPin {
+  const p = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
+  if (!p) return fail("VALIDATION", "pin must be { alg, iterations, salt, hash }, computed by MyMoonlit");
+  if (p.alg !== PIN_ALG) fail("VALIDATION", `pin.alg must be ${PIN_ALG}`);
+  if (typeof p.iterations !== "number" || !Number.isInteger(p.iterations) || p.iterations < EXIT_CODE_MIN_ITERATIONS || p.iterations > 10_000_000) {
+    fail("VALIDATION", `pin.iterations must be a whole number of at least ${EXIT_CODE_MIN_ITERATIONS}`);
+  }
+  if (!b64urlBytes(p.salt, 16)) fail("VALIDATION", "pin.salt must be 16 bytes as base64url");
+  if (!b64urlBytes(p.hash, 32)) fail("VALIDATION", "pin.hash must be 32 bytes as base64url");
+  return { alg: PIN_ALG, iterations: p.iterations, salt: p.salt as string, hash: p.hash as string };
+}
+
 /** Policy bodies never carry a PIN. Legacy rows that still hold one are cleaned on every read. */
 export function stripPin<T>(body: T): T {
   if (!body || typeof body !== "object" || Array.isArray(body)) return body;

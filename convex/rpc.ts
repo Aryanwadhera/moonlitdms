@@ -18,6 +18,9 @@ export const coreOps: OpRegistry = {
   "locations.create": { kind: "mutation", ref: internal.locations.create },
   "locations.update": { kind: "mutation", ref: internal.locations.update },
   "locations.archive": { kind: "mutation", ref: internal.locations.archive },
+  "locations.exitCodes.list": { kind: "query", ref: internal.locations.exitCodesList },
+  "locations.exitCodes.set": { kind: "mutation", ref: internal.locations.exitCodesSet },
+  "locations.exitCodes.remove": { kind: "mutation", ref: internal.locations.exitCodesRemove },
 
   "insurance.create": { kind: "mutation", ref: internal.insurance.create },
   "insurance.update": { kind: "mutation", ref: internal.insurance.update },

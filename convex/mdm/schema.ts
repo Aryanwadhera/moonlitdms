@@ -103,7 +103,7 @@ export const mdmTables = {
     uptimeMs: v.optional(v.number()),
     bootAt: v.optional(v.number()),
     screenOn: v.optional(v.boolean()),
-    supportSession: v.optional(v.object({ startedAt: v.number(), until: v.number(), by: v.union(v.literal("pin"), v.literal("remote")) })),
+    supportSession: v.optional(v.object({ startedAt: v.number(), until: v.number(), by: v.union(v.literal("pin"), v.literal("remote")), codeId: v.optional(v.string()), codeLabel: v.optional(v.string()) })),
     kioskPackage: v.optional(v.string()),
     kioskInLockTask: v.optional(v.boolean()),
     kioskForeground: v.optional(v.boolean()),

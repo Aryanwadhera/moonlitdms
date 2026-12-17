@@ -111,7 +111,7 @@ export const COMMAND_CATALOG = {
     providers: AGENT_ONLY,
     sanitize: (raw) => {
       const m = obj(raw).minutes;
-      if (typeof m !== "number" || !Number.isInteger(m) || m < 5 || m > 30) fail("VALIDATION", "params.minutes must be a whole number from 5 to 30");
+      if (typeof m !== "number" || !Number.isInteger(m) || m < 5 || m > 240) fail("VALIDATION", "params.minutes must be a whole number from 5 to 240");
       return { minutes: m };
     },
   },
