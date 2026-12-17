@@ -1,0 +1,16 @@
+import { internal } from "../_generated/api";
+import type { OpRegistry } from "../lib/ops";
+
+// Portal RPC ops of docs/API.md section 4 for the Moonlit Agent. Merged into the dispatch by convex/rpc.ts.
+export const agentOps: OpRegistry = {
+  "agent.enroll.create": { kind: "mutation", ref: internal.agent.enroll.create },
+  "agent.enroll.revoke": { kind: "mutation", ref: internal.agent.enroll.revoke },
+  "agent.catalog.list": { kind: "query", ref: internal.agent.catalog.list },
+  "agent.catalog.createUpload": { kind: "mutation", ref: internal.agent.catalog.createUpload },
+  "agent.catalog.finalize": { kind: "action", ref: internal.agent.catalog.finalize },
+  "agent.catalog.setRelease": { kind: "mutation", ref: internal.agent.catalog.setRelease },
+  "agent.policy.list": { kind: "mutation", ref: internal.agent.policies.list },
+  "agent.policy.get": { kind: "mutation", ref: internal.agent.policies.get },
+  "agent.policy.propose": { kind: "mutation", ref: internal.agent.policies.propose },
+  "agent.policy.assign": { kind: "mutation", ref: internal.agent.policies.assign },
+};

@@ -1,5 +1,6 @@
 import { internal } from "./_generated/api";
 import type { OpRegistry } from "./lib/ops";
+import { agentOps } from "./agent/ops";
 import { mdmOps } from "./mdm/ops";
 
 // op name (docs/API.md) -> internal handler. convex/http.ts dispatches through this table.
@@ -34,9 +35,13 @@ export const coreOps: OpRegistry = {
   "files.createDownloadTicket": { kind: "mutation", ref: internal.files.createDownloadTicket },
   "files.delete": { kind: "mutation", ref: internal.files.remove },
 
+  "apiKeys.create": { kind: "mutation", ref: internal.apiKeys.create },
+  "apiKeys.list": { kind: "query", ref: internal.apiKeys.list },
+  "apiKeys.revoke": { kind: "mutation", ref: internal.apiKeys.revoke },
+
   "audit.list": { kind: "query", ref: internal.audit.list },
   "reports.expiring": { kind: "query", ref: internal.reports.expiring },
   "reports.summary": { kind: "query", ref: internal.reports.summary },
 };
 
-export const ops: OpRegistry = { ...coreOps, ...mdmOps };
+export const ops: OpRegistry = { ...coreOps, ...mdmOps, ...agentOps };
