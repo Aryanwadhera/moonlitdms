@@ -28,7 +28,7 @@ Roles come from MyMoonlit (`STAFF_ROLES`): `staff_owner` (master), `staff_admin`
 | `destructive` | `wipe`, `release` (remove device owner / unenroll), `clear_app_data`, `uninstall_app`, `policy_change` (also covers exiting the kiosk, changing the kiosk app, loosening restrictions, and `mdm.policies.update` for the AMAPI policy), `reset_unlock_pin`, **`reenroll`** | requested by an admin or owner | **portal only** | **approval by a different admin or owner** within 60 minutes. The requester types `WIPE <assetTag>` or `<COMMAND> <assetTag>`, and the approver types the asset tag. |
 
 **Owner self-approval (break-glass).** An owner's destructive request may be self-approved only when MyMoonlit attests that no other active admin exists (`soleAdmin: true` in the signed request). Even then:
-- there is a **15-minute hold** after the request;
+- it is available immediately (founder decision 2026-12-17: the earlier 15-minute hold was removed);
 - the owner must type a second reason;
 - the audit entry is `approval.self`.
 
