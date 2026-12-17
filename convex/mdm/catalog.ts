@@ -104,6 +104,17 @@ export const COMMAND_CATALOG = {
   lock: { tier: "protective", phrase: "assetTag", providers: ALL_PROVIDERS, sanitize: none },
   start_lost_mode: { tier: "protective", phrase: "assetTag", providers: ALL_PROVIDERS, sanitize: lostMode },
   stop_lost_mode: { tier: "protective", phrase: "assetTag", providers: ALL_PROVIDERS, sanitize: none },
+  // Opens the agent's support screen remotely for `minutes` (docs/AGENT.md section 8). Agent provider only.
+  support_session: {
+    tier: "protective",
+    phrase: "assetTag",
+    providers: AGENT_ONLY,
+    sanitize: (raw) => {
+      const m = obj(raw).minutes;
+      if (typeof m !== "number" || !Number.isInteger(m) || m < 5 || m > 30) fail("VALIDATION", "params.minutes must be a whole number from 5 to 30");
+      return { minutes: m };
+    },
+  },
   // destructive (portal only, second person approves)
   wipe: {
     tier: "destructive",
@@ -160,6 +171,38 @@ function appRef(raw: unknown): Params {
 }
 
 export const specOf = (type: string): CommandSpec => COMMAND_CATALOG[type as CommandType] as CommandSpec;
+
+/** Short human text the agent shows for a command. `app` is the catalog version for install_app / update_app, when known. */
+export function commandLabel(type: string, app?: { packageName: string; versionName: string }): string {
+  const fixed: Record<string, string> = {
+    sync_now: "Sync",
+    refresh_telemetry: "Refresh status",
+    ring: "Ring",
+    show_message: "Message",
+    locate: "Locate",
+    reboot: "Restart",
+    restart_kiosk_app: "Restart kiosk app",
+    lock: "Lock",
+    start_lost_mode: "Lost mode on",
+    stop_lost_mode: "Lost mode off",
+    support_session: "Support session",
+    wipe: "Erase device",
+    release: "Release device",
+    clear_app_data: "Clear app data",
+    uninstall_app: "Uninstall app",
+    policy_change: "Update settings",
+    catalog_publish: "Publish app",
+    reenroll: "Re-enroll",
+    reset_unlock_pin: "Reset support PIN",
+  };
+  if (type === "install_app" || type === "update_app") {
+    const verb = type === "install_app" ? "Install" : "Update";
+    if (!app) return `${verb} app`;
+    const name = app.packageName === "co.passportos.counter" ? "Passport OS" : app.packageName;
+    return `${verb} ${name} ${app.versionName}`;
+  }
+  return fixed[type] ?? type;
+}
 
 /** The phrase the requester (or, for a destructive command, the approver) must type. */
 export function requestPhrase(type: CommandType, assetTag: string): string | undefined {

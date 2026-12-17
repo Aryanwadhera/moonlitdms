@@ -29,7 +29,7 @@ export const DEFAULT_KIOSK_PACKAGE = "co.passportos.counter";
 /** docs/AGENT.md section 7. The agent applies this JSON itself. `requiredApps` starts empty: catalog app ids do not exist yet. */
 export function buildAgentPolicy(): Record<string, unknown> {
   return {
-    kiosk: { mode: "single_app", package: DEFAULT_KIOSK_PACKAGE, fallbackUrl: "https://app.passportos.co/device" },
+    kiosk: { mode: "single_app", package: DEFAULT_KIOSK_PACKAGE },
     requiredApps: [],
     restrictions: [
       "no_factory_reset",
@@ -55,7 +55,8 @@ export async function ensureAgentPolicySeeded(ctx: MutationCtx): Promise<void> {
   const existing = await ctx.db.query("agentPolicies").withIndex("by_key", (q) => q.eq("key", DEFAULT_AGENT_POLICY_KEY)).first();
   if (existing) return;
   const body = buildAgentPolicy();
-  assertKioskFallbackUrl((body.kiosk as { fallbackUrl?: string }).fallbackUrl);
+  const fallbackUrl = (body.kiosk as { fallbackUrl?: string }).fallbackUrl; // deprecated: not in the default seed
+  if (fallbackUrl !== undefined) assertKioskFallbackUrl(fallbackUrl);
   await ctx.db.insert("agentPolicies", {
     key: DEFAULT_AGENT_POLICY_KEY,
     displayName: "Passport kiosk (Moonlit Agent)",

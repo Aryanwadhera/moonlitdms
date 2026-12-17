@@ -24,7 +24,7 @@ Roles come from MyMoonlit (`STAFF_ROLES`): `staff_owner` (master), `staff_admin`
 |---|---|---|---|---|
 | `safe` | `sync_now`, `refresh_telemetry`, `ring`, `show_message`, `locate` | admin or owner | portal, or an API key with scope `commands:safe` | none |
 | `standard` | `reboot`, `restart_kiosk_app`, `install_app` / `update_app` (**catalog apps only**), `agent.enroll.create` (**portal only**; for a specific asset the admin types the asset tag), `agent.policy.assign` while the device is fresh (section 7) | admin or owner | portal, or an API key with scope `commands:standard` (commands only) | portal: typed asset tag |
-| `protective` | `lock`, `start_lost_mode`, `stop_lost_mode` | admin or owner | **portal only** | typed asset tag and a reason. There is no second person, because these are emergency actions and reversible. |
+| `protective` | `lock`, `start_lost_mode`, `stop_lost_mode`, `support_session` (agent only) | admin or owner | **portal only** | typed asset tag and a reason. There is no second person, because these are emergency actions and reversible. |
 | `destructive` | `wipe`, `release` (remove device owner / unenroll), `clear_app_data`, `uninstall_app`, `policy_change` (also covers exiting the kiosk, changing the kiosk app, loosening restrictions, and `mdm.policies.update` for the AMAPI policy), `reset_unlock_pin`, **`reenroll`** | requested by an admin or owner | **portal only** | **approval by a different admin or owner** within 60 minutes. The requester types `WIPE <assetTag>` or `<COMMAND> <assetTag>`, and the approver types the asset tag. |
 
 **Owner self-approval (break-glass).** An owner's destructive request may be self-approved only when MyMoonlit attests that no other active admin exists (`soleAdmin: true` in the signed request). Even then:
@@ -92,14 +92,15 @@ This keeps things working while the founder is the only admin, and disappears au
 
 - **`POST /agent/v1/heartbeat`**, every `heartbeatSeconds` (default 60):
   - body: `{ telemetry }` (below)
-  - returns `{ serverTime, policyVersion, commands: Command[] }`
+  - returns `{ serverTime, policyVersion, kioskAppVersionCode?, commands: Command[] }`. `kioskAppVersionCode` is the versionCode of the **stable** active catalog version of the policy's `kiosk.package` (omitted when there is none), so the agent notices a new stable release without a policy change.
 - **`GET /agent/v1/commands`**, every `pollSeconds` (default 15), but only while the screen is on or charging; otherwise it follows the heartbeat. Returns `{ serverTime, commands: Command[] }`, holding only `approved` / `pending` commands for this device.
-  - `Command` = `{ id, type, params, issuedAt, expiresAt }`.
+  - `Command` = `{ id, type, label, params, requestedByName?, issuedAt, expiresAt }`. `label` is short human text for the command ("Restart", "Lock", "Install Passport OS 1.2" for installs, from the catalog app's package and `versionName`). `requestedByName` is the requester's display name and is omitted for system-issued commands.
 - **`POST /agent/v1/commands/ack`**:
   - body: `{ id, status: "received" | "running" | "done" | "failed", result?, error? }`
   - Idempotent: a `done` command never runs twice, and the agent stores the ids it has executed.
   - **The response always carries the command's current server `status`:** `{ id, status, serverTime }`. The agent must abort (not start, or stop) when `status` is `cancelled` or `expired`; `done` / `failed` mean the server already settled it. A stored `approved` / `pending` command that is past its delivery deadline reads as `expired` at once, before the cron persists it. A stale ack changes nothing and just returns the status. An ack for a command that is `awaiting_approval` is CONFLICT.
-- **`GET /agent/v1/policy`** returns `{ version, policy, supportPin?, serverTime }`, where `policy` is described in section 7 and `supportPin` is this device's PIN (omitted when none is set, which disables the support exit).
+- **`GET /agent/v1/policy`** returns `{ version, policy, supportPin?, kioskApp?, serverTime }`, where `policy` is described in section 7 and `supportPin` is this device's PIN (omitted when none is set, which disables the support exit).
+  - `kioskApp` = `{ appId, packageName, versionCode, versionName }` is the **stable** active catalog version of `kiosk.package` (omitted when there is none). Releasing a new stable version needs no policy change and no approval (a new package still goes through `catalog_publish`). `kiosk.fallbackUrl` is **deprecated**: still accepted and validated, but ignored by agent >= 1.1.0; new seeds do not include it.
   - `version` is the policy version plus a per-device counter that moves when the device's support PIN is reset, so it changes whenever the policy **or** the PIN changes. The heartbeat's `policyVersion` is the same number; the agent refetches whenever it differs from what it applied.
 - **`GET /agent/v1/apps/{appId}/{versionCode}`** returns `{ url, sha256, versionCode, packageName, signingCertSha256 }`.
   - The agent downloads the APK and **verifies the SHA-256 and the signing cert** before a silent install with PackageInstaller. It refuses any package not in the catalog.
@@ -112,6 +113,7 @@ This keeps things working while the founder is the only admin, and disappears au
   - **Kiosk:** `kiosk { package, inLockTask, foreground, lastForegroundAt }`
   - **Apps:** `apps [{ package, versionName, versionCode }]` for catalog apps only
   - **Screen:** `screenOn`
+  - **Support session:** `supportSession { startedAt, until, by: "pin" | "remote" }` while the support screen is open, stored on the snapshot. A new `startedAt` with `by: "pin"` writes the audit entry `agent.support.pin` (actor: the agent) once.
   - **Location:** `location { lat, lng, accuracyM, at }`, only when the policy has `reportLocation: true`. The default is false, and `locate` asks for a one-off fix.
   - **Agent:** `agentVersion`, `policyVersionApplied`, `errors [{ code, at }]`
 - These fill `mdmSnapshots`, with `provider = "agent"`. **"Kiosk app running" becomes a real signal here**: `inLockTask && foreground` within the last 3 minutes.
@@ -162,6 +164,7 @@ The policy body carries **no PIN** (`adminUnlockPinHash` is gone: it is refused 
 | `restart_kiosk_app` | stop lock task, kill and relaunch the kiosk app, then resume lock task |
 | `install_app` / `update_app` | catalog download, then verify, then a silent PackageInstaller session |
 | `lock` | `lockNow()` |
+| `support_session` | open the support screen remotely for `params.minutes` (integer 5 to 30), no PIN needed; report it in telemetry as `supportSession { by: "remote" }`. Protective: portal only, typed asset tag and reason |
 | `start_lost_mode` / `stop_lost_mode` | the agent's own full-screen lock-task lost screen with `params.message` / `params.phone`. Location is reported every 5 minutes while lost. |
 | `clear_app_data` | `clearApplicationUserData(params.packageName)` (`params: { packageName: string }`) |
 | `uninstall_app` | PackageInstaller uninstall of `params.packageName` (`{ packageName: string }`; not the agent itself) |

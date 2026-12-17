@@ -331,10 +331,9 @@ describe("kiosk.fallbackUrl allowlist", () => {
     expect(((await propose("https://app.passportos.co/other")()) as any).status).toBe("awaiting_approval");
   });
 
-  it("AGENT_KIOSK_URL_HOSTS replaces the default list, and a misconfigured seed fails loudly", async () => {
+  it("AGENT_KIOSK_URL_HOSTS replaces the default list (the seed no longer carries a deprecated fallbackUrl)", async () => {
     (globalThis as any).process.env.AGENT_KIOSK_URL_HOSTS = "kiosk.example, Other.Example";
-    await expect(propose("https://app.passportos.co/device")()).rejects.toThrow(); // the seed itself is no longer valid
-    await expect(t.mutation(internal.agent.policies.list, { actor: admin, args: {} })).rejects.toThrow(/AGENT_KIOSK_URL_HOSTS/);
+    await expect(propose("https://app.passportos.co/device")()).rejects.toThrow(/AGENT_KIOSK_URL_HOSTS/);
     (globalThis as any).process.env.AGENT_KIOSK_URL_HOSTS = "app.passportos.co, kiosk.example";
     expect(((await propose("https://kiosk.example/x")()) as any).status).toBe("awaiting_approval");
   });
