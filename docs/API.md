@@ -26,6 +26,8 @@ Protected header: `{ "alg": "ES256", "kid": "<DMS_SIGNING_KID>", "typ": "JWT" }`
 | `name` | display name (for the audit log) |
 | `role` | `"staff_owner"` or `"staff_admin"` |
 | `iat` / `exp` | `exp - iat <= 60` seconds |
+| `via` | `"portal"` (optional; required for protective and destructive ops and for approvals) |
+| `soleAdmin` | boolean (optional; only `true` counts, see section 4) |
 | `jti` | random 128-bit, base64url; single use (moonlitdms stores it until `exp`) |
 | `bh` | base64url(SHA-256(raw request body bytes)) |
 
@@ -59,6 +61,7 @@ Response: always JSON, with `Cache-Control: no-store`.
 | `BAD_REQUEST`, `VALIDATION` | 400 |
 | `NOT_FOUND` | 404 |
 | `CONFLICT` | 409 (duplicates: serial, asset tag, IMEI, ICCID, Passport id) |
+| `RATE_LIMITED` | 429 (`/api/v1/ext` only: 120 requests per minute per key, with `Retry-After`) |
 | `MDM_UNAVAILABLE` | 503 |
 | `INTERNAL` | 500 (no details) |
 
@@ -192,30 +195,42 @@ Ticket redemption, called by the browser:
   - **`mdm.command.list`**: args `{ deviceId?, status?, cursor? }`.
   - **`mdm.approvals.pending`**: returns the destructive requests waiting for approval, with device, requester, reason and deadline.
   - The old `mdm.command.confirm` is **removed**. Approval replaces it.
+  - **Precision (implementation).**
+    - `request` returns `{ commandId, status: "pending" }` or `{ commandId, status: "awaiting_approval", approvalDeadline }`. An API key never types a phrase for `standard`.
+    - `approve` returns `{ commandId, status: "approved" }` (an agent or provider will run it), or `"done"` for the server-completed `policy_change` and `catalog_publish`. A wrong phrase, wrong user or expired window does not consume the request.
+    - The approver's phrase is the asset tag for a device command, the policy key for `agent.policy.propose`, and the package name for a catalog publish.
+    - Statuses: `awaiting_approval`, `approved`, `pending`, `received`, `running`, `done`, `failed`, `expired`, `rejected`, `cancelled`. An unapproved request past its deadline reads as `expired` immediately. The rejection reason is returned as `rejectReason`.
+    - `mdm.command.list` returns `{ items, cursor? }` (50 per page, newest first; `status` filters within the page). `mdm.approvals.pending` returns `{ items }`, each with `device?`, `approvalDeadline` and `selfApprovableAt`.
+    - Commands also exist for `agent` devices only: `sync_now`, `refresh_telemetry`, `ring`, `show_message`, `locate`, `restart_kiosk_app`, `install_app`, `update_app`, `release`, `uninstall_app`, `reset_unlock_pin` (`params.pinHash`, never a PIN). `install_app` / `update_app` take `{ appId, versionCode? }` (the catalog app id; without `versionCode` the stable release is used). `amapi` and `fake` accept `lock`, `reboot`, `start_lost_mode`, `stop_lost_mode`, `clear_app_data`, `wipe` only.
+    - `wipe` params: `{ afterStatus: "retired" | "in_stock", storeClosedOrLost?, wipeExternal? }`.
 - **Agent enrollment and catalog** (provider `agent`):
   - **`agent.enroll.create`**
-    - args: `{ deviceId?, purpose?, policyKey? }`
-    - returns `{ qrPayload, adbSteps, expiresAt }`. Shown once and never stored; only a hash of the token is kept.
+    - args: `{ deviceId?, purpose?, policyKey? }` (`policyKey` defaults to `passport-kiosk-agent-v1`, `purpose` to `passport_kiosk`)
+    - returns `{ enrollmentId, qrPayload, adbSteps, expiresAt }`. `qrPayload` is a JSON string (docs/AGENT.md section 3). Shown once and never stored; only a hash of the token is kept. `VALIDATION` when no stable agent release exists.
   - **`agent.enroll.revoke`**: args `{ enrollmentId }`.
   - **`agent.catalog.list`**: apps, with their versions.
   - **`agent.catalog.createUpload`**
-    - args: `{ packageName, versionCode, versionName, sha256, signingCertSha256, isAgent? }`
-    - returns `{ uploadUrl }`, a Convex storage upload URL that accepts APKs up to 100 MB.
+    - args: `{ packageName, versionCode, versionName, sha256, signingCertSha256, isAgent? }`. `sha256` and `signingCertSha256` are accepted as 64 hex or 43 base64url characters and are stored as lowercase hex.
+    - returns `{ uploadId, uploadUrl, expiresAt, maxBytes }`. `uploadUrl` is a Convex storage upload URL (POST the raw APK; the response carries `storageId`). `finalize` rejects files over 100 MB.
   - **`agent.catalog.finalize`**
     - args: `{ uploadId, storageId }`
-    - The server re-hashes the stored blob. It rejects the APK on a SHA-256 mismatch, or when the signing cert differs from that package's earlier versions.
+    - The server re-hashes the stored blob. It rejects the APK on a SHA-256 mismatch, a file that is not a zip, or when the signing cert differs from that package's earlier versions (`CONFLICT`; the blob is deleted). The cert is the declared value: the APK is not parsed.
+    - Returns `{ versionId, appId, status: "active" }`, or for a new package or an agent cert change `{ ..., status: "pending_approval", commandId, approvalDeadline }` (portal only; approve with the package name). New versions start on channel `test`.
   - **`agent.catalog.setRelease`**: args `{ appId, versionCode, channel: "stable" | "test" }`.
   - Uploading, finalizing and releasing a **new version of an existing catalog app** is `standard`. **Adding a new package**, or changing the agent's own signing cert, is `destructive`, so it goes through approval.
 - **Policies** (agent):
   - **`agent.policy.list`** / **`agent.policy.get`**: args `{ key }`.
-  - **`agent.policy.propose`**: args `{ key, body, reason }`. Creates a destructive `policy_change` request that waits for approval. Approving it bumps the version and pushes it to every device on that policy.
-  - **`agent.policy.assign`**: args `{ deviceId, key }`. `standard` when the device has no policy yet, `destructive` otherwise.
+  - **`agent.policy.propose`**: args `{ key, body, reason }`. Creates a destructive `policy_change` request that waits for approval (portal only). Approving it bumps the version; every device on that policy sees the new `policyVersion` on its next heartbeat. Unknown top-level body fields are refused. A new key is allowed (version 1 on approval).
+  - **`agent.policy.assign`**: args `{ deviceId, key }`. `standard` (returns `{ status: "done" }`) when the device has not applied any policy yet, `destructive` otherwise (returns `awaiting_approval`; the approver types the asset tag).
 - **API keys** (portal only):
   - **`apiKeys.create`**: args `{ name, scopes, expiresAt? }`. Returns `{ key }`, shown **once**.
-  - **`apiKeys.list`** / **`apiKeys.revoke`**: args `{ keyId }`.
+  - **`apiKeys.list`** / **`apiKeys.revoke`**: args `{ keyId }`. `create` and `revoke` need `via: "portal"`. A key is `mdk_<8 hex>_<43 base64url>`.
+  - Automation uses `POST /api/v1/ext` with `Authorization: Bearer mdk_...` and `{ op, args }` (allowlist in `docs/AGENT.md` section 6; `agent.command.issue` takes `{ deviceId, type, params?, reason? }`). Denied ops are `FORBIDDEN`.
 - **RPC token additions** (section 1):
   - `via: "portal"` (required for protective and destructive ops and for approvals).
   - `soleAdmin?: boolean`: MyMoonlit sets it to true only when the actor is `staff_owner` and no other active `staff_owner` or `staff_admin` exists.
+
+Device endpoints (`/agent/v1/*`) are not RPC: they are specified in `docs/AGENT.md` sections 4 and 5. Precision: `serverTime` is in every response, errors included; the app catalog route returns `sha256` and `signingCertSha256` as lowercase hex; a GET's `bh` is the hash of the empty string (an empty `bh` is also accepted).
 
 MDM webhook (not part of the RPC): `POST /mdm/pubsub`. It accepts Google Pub/Sub push with a Google-signed OIDC token, whose audience is `AMAPI_PUBSUB_AUDIENCE` and whose email is `AMAPI_PUBSUB_SERVICE_ACCOUNT`.
 
