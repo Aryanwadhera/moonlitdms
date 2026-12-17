@@ -266,6 +266,9 @@ export const get = internalQuery({
     const connections = await ctx.db.query("deviceConnections").withIndex("by_device", (q) => q.eq("deviceId", d._id)).order("desc").collect();
     const files = await ctx.db.query("deviceFiles").withIndex("by_device", (q) => q.eq("deviceId", d._id)).order("desc").collect();
     const snap = await ctx.db.query("mdmSnapshots").withIndex("by_device", (q) => q.eq("deviceId", d._id)).first();
+    // Whether the live agent has a device-specific support PIN (never the hash itself).
+    const agents = await ctx.db.query("agentDevices").withIndex("by_device", (q) => q.eq("deviceId", d._id)).collect();
+    const supportPinSet = agents.some((a) => a.revokedAt === undefined && a.supportPin !== undefined);
     const passport = d.passportStoreDeviceId
       ? {
           storeDeviceId: d.passportStoreDeviceId,
@@ -294,6 +297,8 @@ export const get = internalQuery({
           uploadedAt: f.uploadedAt,
         })),
       mdm: snap ?? undefined,
+      supportPinSet,
+      exitCodeCount: location?.exitCodes?.length ?? 0,
       passport,
     };
   },

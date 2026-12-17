@@ -85,7 +85,7 @@ describe("C2 support_session", () => {
     const row: any = await t.run((ctx) => ctx.db.get(c.commandId));
     expect(row).toMatchObject({ type: "support_session", tier: "protective", params: { minutes: 10 } });
     const r = await agentCall(t, "GET", "/agent/v1/commands", a.key, a.agentDeviceId);
-    expect(r.json.commands[0]).toMatchObject({ type: "support_session", label: "Support session", params: { minutes: 10 } });
+    expect(r.json.commands[0]).toMatchObject({ type: "support_session", label: "Open support mode", params: { minutes: 10 } });
   });
 
   it("is agent provider only", async () => {
@@ -151,5 +151,28 @@ describe("telemetry supportSession", () => {
     expect(after.supportSession).toBeUndefined();
     // Junk is dropped, not rejected.
     expect((await hb(a, { supportSession: { startedAt: 1, until: 2, by: "x" } })).status).toBe(200);
+  });
+});
+
+describe("MyMoonlit gaps: command labels and supportPinSet", () => {
+  it("mdm.command.list rows carry a label", async () => {
+    const a = await enrolledAgent(t);
+    await issue(a.deviceId, "support_session", { params: { minutes: 15 }, phrase: a.assetTag });
+    const list: any = await t.query(internal.mdm.commands.list, { actor: admin, args: { deviceId: a.deviceId } });
+    expect(list.items[0]).toMatchObject({ type: "support_session", label: "Open support mode" });
+  });
+
+  it("devices.get reports supportPinSet without exposing the hash", async () => {
+    const a = await enrolledAgent(t);
+    const before: any = await t.query(internal.devices.get, { actor: admin, args: { deviceId: a.deviceId } });
+    expect(before.supportPinSet).toBe(false);
+    expect(before.exitCodeCount).toBe(0);
+    await t.run(async (ctx) => {
+      const ag = await ctx.db.query("agentDevices").withIndex("by_device", (q) => q.eq("deviceId", a.deviceId)).first();
+      await ctx.db.patch(ag!._id, { supportPin: { alg: "pbkdf2-sha256", iterations: 210000, salt: "AAAAAAAAAAAAAAAAAAAAAA", hash: "A".repeat(43) } });
+    });
+    const after: any = await t.query(internal.devices.get, { actor: admin, args: { deviceId: a.deviceId } });
+    expect(after.supportPinSet).toBe(true);
+    expect(JSON.stringify(after)).not.toContain("pbkdf2");
   });
 });

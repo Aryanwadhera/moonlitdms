@@ -17,6 +17,7 @@ import {
   REENROLL_WINDOW_MS,
   SAFE_DELIVERY_TTL_MS,
   WIPE_RECENT_MS,
+  commandLabel,
   requestPhrase,
   specOf,
   type CommandType,
@@ -344,6 +345,7 @@ function view(c: Cmd, now: number) {
     deviceId: c.deviceId,
     targetKey: c.targetKey,
     type: c.type,
+    label: commandLabel(c.type, c.params && typeof c.params === "object" && "packageName" in c.params && "versionName" in c.params ? (c.params as { packageName: string; versionName: string }) : undefined),
     tier: c.tier,
     reason: c.reason,
     // A policy body can be large: the list shows the policy key and the changed keys only.
