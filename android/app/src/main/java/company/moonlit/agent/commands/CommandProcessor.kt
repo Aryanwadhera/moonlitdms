@@ -4,13 +4,26 @@ import company.moonlit.agent.util.KvStore
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class Command(val id: String, val type: String, val params: JSONObject, val issuedAt: Long, val expiresAt: Long) {
+/** [label] is short human text ("Restart") and [requestedByName] the MyMoonlit admin, both for the on-screen notice. */
+data class Command(
+    val id: String,
+    val type: String,
+    val params: JSONObject,
+    val issuedAt: Long,
+    val expiresAt: Long,
+    val label: String? = null,
+    val requestedByName: String? = null,
+) {
     companion object {
         fun parse(o: JSONObject): Command? {
             val id = o.optString("id")
             val type = o.optString("type")
             if (id.isEmpty() || type.isEmpty()) return null
-            return Command(id, type, o.optJSONObject("params") ?: JSONObject(), o.optLong("issuedAt", 0), o.optLong("expiresAt", 0))
+            return Command(
+                id, type, o.optJSONObject("params") ?: JSONObject(), o.optLong("issuedAt", 0), o.optLong("expiresAt", 0),
+                label = o.optString("label").ifEmpty { null },
+                requestedByName = o.optString("requestedByName").ifEmpty { null },
+            )
         }
 
         fun parseList(a: JSONArray?): List<Command> =

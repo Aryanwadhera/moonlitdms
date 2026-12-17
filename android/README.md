@@ -16,7 +16,7 @@ spare tablet (see "Testing on one spare tablet").
 | `net` | `DmsClient` (register, heartbeat, commands, ack, policy, app download) |
 | `telemetry` | `Collector`, `HardwareInfo`, `LocationHelper` (LocationManager only) |
 | `policy` | `Policy` model, `RestrictionMapper`, `PolicyApplier` |
-| `kiosk` | `HomeActivity`, support PIN/screen, lost mode, message screen, corner-tap overlay |
+| `kiosk` | `HomeActivity` (Setup screen, Device panel, support screen, startup splash), `NoticeActivity`, support PIN, lost mode, message screen, corner-tap overlay, `AgentLogic` (pure, unit-tested decisions) |
 | `commands` | `CommandProcessor` (idempotency), `DeviceCommandExecutor` (every command), `AppInstaller` |
 | `sync` | `AgentService` (foreground, heartbeat/poll loops), `SyncEngine`, boot receiver, WorkManager watchdog |
 | `setup` | `EnrollActivity` (ADB fallback, QR scan), `ProvisioningParser`, `Enroller` |
@@ -163,6 +163,62 @@ policy. The agent derives PBKDF2-HMAC-SHA256 from the typed PIN (UTF-8) and comp
 Lockout (persisted, survives reboots): the first 4 wrong PINs are free; the 5th locks for 1 minute, and every further
 wrong PIN doubles the wait (2 min, 4 min, ...) up to 24 hours. A correct PIN resets the counter.
 
+## Kiosk app, Setup screen and no WebView (v1.1.0)
+
+There is **no WebView** in the agent. The kiosk is the separate native Passport OS app (`co.passportos.counter`),
+installed automatically. `kiosk.fallbackUrl` in the policy is deprecated and ignored.
+
+`GET /agent/v1/policy` returns `kioskApp { appId, packageName, versionCode, versionName }` (the catalog's stable release of
+`policy.kiosk.package`) and heartbeat responses may add `kioskAppVersionCode`. When the app is missing, or the heartbeat's
+version differs from the installed one, the agent refetches the policy and installs or updates through the existing
+verified catalog download (SHA-256 and signing-cert checks, then a silent PackageInstaller session), retrying with backoff
+(5 s doubling to 2 min). It never downgrades. A fresh install or update sends Home straight to the kiosk.
+
+While the app is missing the tablet shows the **Setup screen**: #111111, the Moonlit dot, "Setting up Passport OS...", live
+status (waiting for the catalog / downloading N% / installing / install failed with an error code and a **Retry now**
+button) and a compact device-info block. Error codes are short (`SHA256_MISMATCH`, `CERT_MISMATCH`, `NETWORK`, `HTTP_404`,
+`INSTALL_<status>` ...) and never include URLs or file contents.
+
+## Action notices
+
+Each command except `sync_now` / `refresh_telemetry` shows a translucent, non-focusable banner at the top
+(`NoticeActivity`, started with the lock-task `ActivityOptions`; the agent package is lock-task permitted): the command's
+`label` plus "- requested by <name> in MyMoonlit" when `requestedByName` is present. `reboot` counts down 10 s then reboots;
+`wipe` shows a 15 s red warning and then still runs the ack/status re-check before `wipeData`; installs show "Installing
+<app>..." then "<app> updated"; `lock` and `start_lost_mode` show 2 s before their own screens; everything else about 5 s.
+Afterwards focus goes back to the kiosk app.
+
+## Device panel (no PIN)
+
+Lock task now allows the Home button (`LOCK_TASK_FEATURE_HOME`; notifications and global actions stay off). Because the agent
+is the HOME app, a Home press while the kiosk runs shows the read-only **Device panel** instead of relaunching the kiosk
+(a kiosk that exits within 3 s of launch is treated as a crash and relaunched; the agent's own internal relaunches skip the
+panel). It shows asset tag and device name (from registration), serial, model, Android version and patch, agent version,
+Passport OS version, Wi-Fi SSID/signal/IP, battery, free storage, last successful sync and the managed state. Never ICCIDs
+or secrets. **Back to Passport OS** (also automatic after 60 s idle), **Sync now**, **Staff exit**. It needs no PIN, and it
+works when no staff PIN exists.
+
+## Support mode
+
+*Staff exit* (or the 7-tap corner gesture) asks for the support PIN; with no PIN it says "No staff PIN set. An admin can
+set one in MyMoonlit, or open support mode remotely." After a correct PIN staff choose 5, 10 or 30 minutes. The remote
+`support_session` command opens it without a PIN for the server's `minutes`. In support mode **lock task is off** (the
+allowlist is emptied, the status bar is enabled) so staff can use Settings and Wi-Fi; a persistent notification counts down
+and has **Lock now**, and the support screen (Home) has Settings, Wi-Fi, Sync now and **Return to kiosk**. At timeout, on
+Lock now, or after a reboot, lock task is re-entered and the kiosk relaunched. **User restrictions stay on** and support
+mode cannot unenroll, release or factory reset. Each session is sent once as heartbeat telemetry
+`supportSession { startedAt, until, by: "pin" | "remote" }`.
+
+## Startup splash and `boot_logo.png`
+
+On the first `HomeActivity` start after each boot (and on `BOOT_COMPLETED`, which also starts Home), a full-screen splash
+shows for 2.5 s: background #111111 with `app/src/main/res/drawable-nodpi/boot_logo.png` centred, scaled down (never up) to
+at most 40% of the screen width and 50% of its height, aspect preserved. The boot is identified by `Settings.Global.BOOT_COUNT`.
+
+**To replace the logo**, overwrite `app/src/main/res/drawable-nodpi/boot_logo.png` (keep the name and the `drawable-nodpi`
+folder) and rebuild. Recommended: a **1200x1200 transparent PNG**; any PNG up to 2944x1840 works. The committed file is a
+placeholder (the Moonlit dot, #1AA2F8, 600 px, centred).
+
 ## Commands
 
 - `clear_app_data` and `uninstall_app` take `{ "packageName": "<pkg>" }`. The agent refuses its own package, and
@@ -170,8 +226,8 @@ wrong PIN doubles the wait (2 min, 4 min, ...) up to 24 hours. A correct PIN res
 - After sending `received` and `running`, the agent reads the `status` in the ack response and aborts without executing if it is
   `cancelled` or `expired`. `wipe` is stricter: it needs a `running` ack response whose status is `running`, `approved`
   or `pending` before it calls `wipeData` (a missing status, an unreachable server or anything else means no wipe).
-- The kiosk fallback WebView (`fallbackUrl`, https only) blocks navigation to any other host, has file and content access
-  disabled, no JavaScript interface, and remote debugging only in debug builds.
+- Every command except `sync_now` and `refresh_telemetry` first shows an on-screen notice (see "Action notices").
+- `support_session` (`{ minutes: 5..30 }`) opens support mode without a PIN (see "Support mode").
 
 ## Testing on one spare tablet
 
@@ -179,10 +235,12 @@ Do this before touching any production tablet, and in this order:
 
 1. Debug APK, ADB fallback, against a **dev** moonlitdms deployment. Confirm registration, asset tag, heartbeats in
    `mdmSnapshots` with `provider = "agent"`.
-2. Push a policy and check each piece separately: lock task, restrictions, keyguard/status bar, stay-awake,
-   HOME preference, kiosk launch and relaunch after the kiosk exits, `fallbackUrl` when the kiosk app is absent.
+2. Push a policy and check each piece separately: lock task (including the Home button reaching the Device panel),
+   restrictions, keyguard/status bar, stay-awake, HOME preference, kiosk launch and relaunch after the kiosk exits, and
+   the Setup screen plus automatic kiosk install when the kiosk app is absent.
 3. Run each safe/standard command, then `lock`, lost mode and stop lost mode.
-4. Try the support exit: 7 taps in the bottom-right corner, PIN, 5-minute window, Wi-Fi settings, return to kiosk.
+4. Try the support exit: Home, Staff exit, PIN, pick 5 minutes, Wi-Fi settings, Lock now; also the remote
+   `support_session` command and a reboot during support mode. Check the action notices for each command.
 5. `install_app`/`update_app` with a catalog app, and with a deliberately wrong SHA-256 and a wrong signing cert
    (both must be refused).
 6. Only then QR provisioning with a **release**-signed APK on a factory-reset tablet.
@@ -205,7 +263,15 @@ decision.
 - Silent PackageInstaller install, self-update, and uninstall; `release` self-uninstall will ask the user to confirm
   because the app is no longer device owner by then.
 - The 7-tap gesture over the kiosk relies on a transparent overlay window (`SYSTEM_ALERT_WINDOW`), which the agent tries to
-  grant itself as device owner. If the system refuses, the gesture works only on agent screens (home/fallback WebView).
+  grant itself as device owner. If the system refuses, the gesture works only on agent screens (home, panel, setup).
+- Home button in lock task (`LOCK_TASK_FEATURE_HOME`) reaching `HomeActivity` while the kiosk task is locked, and the panel
+  heuristic (a kiosk older than 3 s when Home appears counts as a Home press), are untested on hardware.
+- Emptying the lock-task allowlist ending lock task for support mode, the status bar and notification being usable then, and
+  lock task re-entering at the end, are untested on hardware.
+- The notice activity being allowed on top of a locked kiosk, staying non-focusable and not stealing touches, and the
+  background activity-start rules for starting it from the service, are untested on hardware.
+- Automatic kiosk install against the real catalog, `kioskApp` / `kioskAppVersionCode` field shapes (written to the shared
+  contract only), progress percentages, and the splash timing and logo size on the 2944x1840 tablet.
 - "Kiosk app running" (`kiosk.foreground`): uses UsageStats when the agent has usage access; otherwise it is an inference
   (lock task active, no agent screen visible, kiosk launched by the agent).
 - `show_message` and lost mode start activities from a service; Android's background-activity-start rules may block this

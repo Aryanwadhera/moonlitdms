@@ -13,6 +13,10 @@ import company.moonlit.agent.kiosk.HomeActivity
 import company.moonlit.agent.kiosk.Kiosk
 import company.moonlit.agent.kiosk.LostActivity
 import company.moonlit.agent.kiosk.MessageActivity
+import company.moonlit.agent.kiosk.NoticeController
+import company.moonlit.agent.kiosk.Notices
+import company.moonlit.agent.kiosk.SupportSession
+import company.moonlit.agent.kiosk.SupportTiming
 import company.moonlit.agent.sync.AgentService
 import company.moonlit.agent.sync.SyncEngine
 import company.moonlit.agent.telemetry.LocationHelper
@@ -36,25 +40,39 @@ class DeviceCommandExecutor(
 
     override suspend fun execute(cmd: Command): Outcome {
         if (!g.dpm.isOwner) return Outcome.failed("not device owner")
+        // Every command except sync_now / refresh_telemetry announces itself on screen first.
+        Notices.forCommand(cmd.type, cmd.label, cmd.requestedByName, cmd.params)?.let { NoticeController.show(ctx, it) }
         return when (cmd.type) {
             "sync_now", "refresh_telemetry" -> {
                 engine.heartbeat()
                 Outcome.done()
             }
             "ring" -> ring(cmd.params.optInt("seconds", 10).coerceIn(1, 60))
-            "show_message" -> showMessage(cmd.params.optString("text"))
+            "show_message" -> {
+                if (cmd.params.optString("text").isNotBlank()) delay(Notices.LEAD_MS)
+                showMessage(cmd.params.optString("text"))
+            }
             "locate" -> locate()
-            "reboot" -> Outcome.done(afterAck = {
-                delay(1500)
-                dpm.reboot(admin)
-            })
+            "reboot" -> {
+                // "Restarting in 10..." is on screen; reboot when it reaches zero.
+                delay(Notices.REBOOT_MS)
+                Outcome.done(afterAck = {
+                    delay(1500)
+                    dpm.reboot(admin)
+                })
+            }
             "restart_kiosk_app" -> restartKiosk()
-            "install_app", "update_app" -> installApp(cmd.params)
+            "install_app", "update_app" -> installAppWithNotice(cmd)
             "lock" -> {
+                delay(Notices.LEAD_MS)
                 dpm.lockNow()
                 Outcome.done()
             }
-            "start_lost_mode" -> startLost(cmd.params)
+            "start_lost_mode" -> {
+                delay(Notices.LEAD_MS)
+                startLost(cmd.params)
+            }
+            "support_session" -> supportSession(cmd.params)
             "stop_lost_mode" -> stopLost()
             "clear_app_data" -> clearAppData(cmd.params.optString("packageName"))
             "uninstall_app" -> uninstallApp(cmd.params.optString("packageName"))
@@ -64,7 +82,10 @@ class DeviceCommandExecutor(
                 Outcome.done(JSONObject().put("policyVersion", g.store.policyVersionApplied).put("hasPin", g.supportPin() != null))
             }
             "wipe" -> wipe(cmd)
-            "release" -> release()
+            "release" -> {
+                delay(Notices.SHORT_MS)
+                release()
+            }
             else -> Outcome.failed("unknown command type: ${cmd.type.take(40)}")
         }
     }
@@ -100,7 +121,7 @@ class DeviceCommandExecutor(
         ctx.startActivity(
             Intent(ctx, MessageActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 .putExtra(MessageActivity.EXTRA_TEXT, text.take(300)),
-            Kiosk.lockTaskOptions(),
+            Kiosk.startOptions(ctx),
         )
         return Outcome.done()
     }
@@ -118,8 +139,23 @@ class DeviceCommandExecutor(
         delay(800)
         dpm.setApplicationHidden(admin, pkg, false)
         delay(500)
-        ctx.startActivity(Intent(ctx, HomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+        ctx.startActivity(HomeActivity.relaunchIntent(ctx))
         return Outcome.done()
+    }
+
+    private suspend fun installAppWithNotice(cmd: Command): Outcome {
+        val name = Notices.appName(cmd.params)
+        val o = installApp(cmd.params)
+        // "Installing <app>..." was showing; replace it with the result.
+        NoticeController.show(ctx, if (o.ok) Notices.installDone(name, cmd.requestedByName) else Notices.installFailed(name))
+        return o
+    }
+
+    /** C2: open staff support mode for `params.minutes` (5..30) without a PIN. Restrictions stay on. */
+    private fun supportSession(p: JSONObject): Outcome {
+        val minutes = SupportTiming.remoteMinutes(p.optInt("minutes", 0)) ?: return Outcome.failed("minutes required (5..30)")
+        SupportSession.start(ctx, minutes, "remote")
+        return Outcome.done(JSONObject().put("minutes", minutes).put("until", g.store.supportUntil))
     }
 
     private suspend fun installApp(p: JSONObject): Outcome {
@@ -154,7 +190,7 @@ class DeviceCommandExecutor(
         s.lostMode = false
         s.lostMessage = null
         s.lostPhone = null
-        ctx.startActivity(Intent(ctx, HomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+        ctx.startActivity(HomeActivity.relaunchIntent(ctx))
         return Outcome.done()
     }
 
@@ -179,20 +215,29 @@ class DeviceCommandExecutor(
     }
 
     private suspend fun wipe(cmd: Command): Outcome {
+        // The 15 second warning is on screen. It only delays: the ack and live-status re-check below still run
+        // after it and still gate wipeData, so a command cancelled or expired meanwhile is never executed.
+        delay(Notices.WIPE_MS)
         // The server must know we are about to wipe, because after this we go silent. Do not wipe unless it does.
         // It must also come back with a server status that is still live: a command cancelled or expired in the
         // meantime must never reach wipeData.
         var confirmed = false
         for (i in 0 until 3) {
             val r = g.client.ack(cmd.id, "running", null, null)
-            if (r.aborted) return Outcome.failed("command ${r.status} on the server; not wiping")
+            if (r.aborted) {
+                NoticeController.dismiss()
+                return Outcome.failed("command ${r.status} on the server; not wiping")
+            }
             if (r.confirmsRunning) {
                 confirmed = true
                 break
             }
             delay(2000)
         }
-        if (!confirmed) return Outcome.failed("server did not confirm running before wipe; not wiping")
+        if (!confirmed) {
+            NoticeController.dismiss()
+            return Outcome.failed("server did not confirm running before wipe; not wiping")
+        }
         var flags = 0 // WIPE_RESET_PROTECTION_DATA stays off by default
         if (cmd.params.optBoolean("wipeExternal", false)) flags = flags or DevicePolicyManager.WIPE_EXTERNAL_STORAGE
         if (cmd.params.optBoolean("wipeResetProtection", false)) flags = flags or DevicePolicyManager.WIPE_RESET_PROTECTION_DATA

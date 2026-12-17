@@ -5,6 +5,7 @@ import company.moonlit.agent.commands.Acker
 import company.moonlit.agent.commands.Command
 import company.moonlit.agent.identity.AgentAuth
 import company.moonlit.agent.identity.Signer
+import company.moonlit.agent.kiosk.KioskApp
 import company.moonlit.agent.util.AgentStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -33,10 +34,10 @@ class UnauthorizedException(message: String, val code: String? = null) : DmsExce
     }
 }
 
-data class RegisterResult(val agentDeviceId: String, val deviceId: String?, val assetTag: String?, val pollSeconds: Int, val heartbeatSeconds: Int)
+data class RegisterResult(val agentDeviceId: String, val deviceId: String?, val assetTag: String?, val deviceName: String?, val pollSeconds: Int, val heartbeatSeconds: Int)
 /** `GET /agent/v1/policy`: the policy plus the support PIN verifier (absent means the support exit is disabled). */
-data class PolicyFetch(val version: Long, val policy: JSONObject, val supportPin: JSONObject?)
-data class HeartbeatResult(val policyVersion: Long?, val commands: List<Command>)
+data class PolicyFetch(val version: Long, val policy: JSONObject, val supportPin: JSONObject?, val kioskApp: KioskApp? = null)
+data class HeartbeatResult(val policyVersion: Long?, val commands: List<Command>, val kioskAppVersionCode: Long? = null)
 data class AppRelease(val url: String, val sha256: String, val versionCode: Long, val packageName: String, val signingCertSha256: String)
 
 class DmsClient(
@@ -62,6 +63,7 @@ class DmsClient(
             agentDeviceId = json.getString("agentDeviceId"),
             deviceId = json.optString("deviceId").ifEmpty { null },
             assetTag = json.optString("assetTag").ifEmpty { null },
+            deviceName = (json.optString("deviceName").ifEmpty { json.optString("name") }).ifEmpty { null },
             pollSeconds = json.optInt("pollSeconds", 15),
             heartbeatSeconds = json.optInt("heartbeatSeconds", 60),
         )
@@ -74,6 +76,7 @@ class DmsClient(
         return HeartbeatResult(
             policyVersion = if (json.has("policyVersion")) json.optLong("policyVersion") else null,
             commands = Command.parseList(json.optJSONArray("commands")),
+            kioskAppVersionCode = json.optLong("kioskAppVersionCode", 0).takeIf { it > 0 },
         )
     }
 
@@ -94,7 +97,9 @@ class DmsClient(
 
     suspend fun policy(): PolicyFetch {
         val json = signedGet("/agent/v1/policy")
-        return PolicyFetch(json.optLong("version", 0), json.optJSONObject("policy") ?: JSONObject(), json.optJSONObject("supportPin"))
+        val policy = json.optJSONObject("policy") ?: JSONObject()
+        val kioskApp = KioskApp.parse(json.optJSONObject("kioskApp") ?: policy.optJSONObject("kioskApp"))
+        return PolicyFetch(json.optLong("version", 0), policy, json.optJSONObject("supportPin"), kioskApp)
     }
 
     suspend fun appRelease(appId: String, versionCode: Long): AppRelease {
@@ -109,7 +114,7 @@ class DmsClient(
     }
 
     /** Download to [dest]. The Agent token is attached only when the URL is on the moonlitdms host. */
-    suspend fun download(url: String, dest: File) = withContext(Dispatchers.IO) {
+    suspend fun download(url: String, dest: File, onProgress: ((done: Long, total: Long) -> Unit)? = null) = withContext(Dispatchers.IO) {
         val dms = store.dmsUrl?.toHttpUrlOrNull()
         val target = url.toHttpUrlOrNull() ?: throw IOException("bad download url")
         require(target.isHttps) { "download must be https" }
@@ -119,7 +124,27 @@ class DmsClient(
         }
         http.newCall(rb.build()).execute().use { resp ->
             if (!resp.isSuccessful) throw DmsException(resp.code, "download failed: ${resp.code}")
-            dest.outputStream().use { out -> resp.body!!.byteStream().copyTo(out) }
+            val body = resp.body!!
+            val total = body.contentLength()
+            dest.outputStream().use { out ->
+                body.byteStream().use { ins ->
+                    val buf = ByteArray(64 * 1024)
+                    var done = 0L
+                    var lastReport = 0L
+                    while (true) {
+                        val n = ins.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        done += n
+                        val now = System.currentTimeMillis()
+                        if (onProgress != null && now - lastReport >= 250) {
+                            lastReport = now
+                            onProgress(done, total)
+                        }
+                    }
+                    onProgress?.invoke(done, total)
+                }
+            }
         }
     }
 

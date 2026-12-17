@@ -5,7 +5,6 @@ import android.graphics.Color
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
 import android.view.ViewGroup
@@ -15,17 +14,13 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
-import company.moonlit.agent.BuildConfig
 import company.moonlit.agent.graph
-import company.moonlit.agent.sync.AgentService
-import java.text.DateFormat
-import java.util.Date
 
 internal fun AppCompatActivity.column(): LinearLayout = LinearLayout(this).apply {
     orientation = LinearLayout.VERTICAL
     gravity = Gravity.CENTER
     setPadding(48, 48, 48, 48)
-    setBackgroundColor(Color.parseColor("#0B1020"))
+    setBackgroundColor(Color.parseColor("#111111"))
     layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
 }
 
@@ -38,7 +33,7 @@ internal fun AppCompatActivity.label(text: String, size: Float = 18f): TextView 
 }
 
 /**
- * Support PIN prompt. PBKDF2 check against the server-provided `supportPin`. Five wrong tries lock it for a minute,
+ * Support PIN prompt, then a 5/10/30 minute choice. PBKDF2 check against the server-provided `supportPin`. Five wrong tries lock it for a minute,
  * then the wait doubles on every further failure up to 24 hours (persisted across reboots). With no `supportPin`
  * the support exit is disabled and this screen closes immediately.
  */
@@ -106,9 +101,7 @@ class PinActivity : AppCompatActivity() {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 if (ok) {
                     lockout.recordSuccess()
-                    SupportSession.start(this)
-                    startActivity(Intent(this, SupportActivity::class.java))
-                    finish()
+                    chooseDuration()
                 } else {
                     lockout.recordFailure()
                     val wait = lockout.remainingMs()
@@ -118,90 +111,33 @@ class PinActivity : AppCompatActivity() {
         }.start()
     }
 
+    /** After a correct PIN: staff pick how long lock task stays off. Nothing is unlocked before this choice. */
+    private fun chooseDuration() {
+        val col = column()
+        col.addView(label("Support mode", 26f))
+        col.addView(label("Lock task turns off for:", 18f))
+        for (m in SupportTiming.STAFF_CHOICES_MIN) {
+            col.addView(Button(this).apply {
+                text = "$m minutes"
+                setOnClickListener { startSupport(m) }
+            })
+        }
+        col.addView(Button(this).apply { text = "Cancel"; setOnClickListener { finish() } })
+        setContentView(col)
+    }
+
+    private fun startSupport(minutes: Int) {
+        SupportSession.start(this, minutes, "pin")
+        startActivity(HomeActivity.relaunchIntent(this))
+        finish()
+    }
+
     private fun formatWait(ms: Long): String {
         val s = (ms + 999) / 1000
         return when {
             s >= 3600 -> "${(s + 3599) / 3600} h"
             s >= 60 -> "${(s + 59) / 60} min"
             else -> "$s s"
-        }
-    }
-}
-
-/**
- * Support screen, open for five minutes after a correct PIN: status, Wi-Fi settings, sync now.
- * Intentionally has no way to unenroll, factory reset, or disable the kiosk.
- */
-class SupportActivity : AppCompatActivity() {
-    private val handler = Handler(Looper.getMainLooper())
-    private lateinit var info: TextView
-    private val tick = object : Runnable {
-        override fun run() {
-            val left = graph.store.supportUntil - System.currentTimeMillis()
-            if (left <= 0) {
-                SupportSession.end(this@SupportActivity)
-                finish()
-                return
-            }
-            info.text = statusText(left / 1000)
-            handler.postDelayed(this, 1000)
-        }
-    }
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        if (!SupportSession.isActive(this)) {
-            finish()
-            return
-        }
-        val col = column()
-        col.addView(label("Moonlit support", 26f))
-        info = label("", 16f)
-        col.addView(info)
-        col.addView(Button(this).apply {
-            text = "Wi-Fi settings"
-            setOnClickListener { runCatching { startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) } }
-        })
-        if (graph.store.revoked) {
-            // Only the support screen shows this. The kiosk keeps running under the last applied policy.
-            col.addView(Button(this).apply {
-                text = "Re-enroll this device"
-                setOnClickListener { startActivity(Intent(this@SupportActivity, company.moonlit.agent.setup.EnrollActivity::class.java)) }
-            })
-        }
-        col.addView(Button(this).apply {
-            text = "Sync now"
-            setOnClickListener { AgentService.requestSync(this@SupportActivity) }
-        })
-        col.addView(Button(this).apply {
-            text = "Back to kiosk"
-            setOnClickListener { SupportSession.end(this@SupportActivity); finish() }
-        })
-        setContentView(col)
-    }
-
-    override fun onResume() {
-        super.onResume()
-        KioskState.agentScreenVisible = true
-        handler.post(tick)
-    }
-
-    override fun onPause() {
-        KioskState.agentScreenVisible = false
-        handler.removeCallbacks(tick)
-        super.onPause()
-    }
-
-    private fun statusText(secondsLeft: Long): String {
-        val s = graph.store
-        val last = if (s.lastHeartbeatAt == 0L) "never" else DateFormat.getTimeInstance().format(Date(s.lastHeartbeatAt))
-        return buildString {
-            if (s.revoked) appendLine("Needs re-enrollment: the server no longer recognizes this agent.\nThe kiosk keeps running with the last policy.\n")
-            appendLine("Asset tag: ${s.assetTag ?: "unknown"}")
-            appendLine("Agent ${BuildConfig.VERSION_NAME}")
-            appendLine("Last sync: $last")
-            appendLine("Policy applied: v${s.policyVersionApplied}")
-            appendLine("Session ends in ${secondsLeft}s")
         }
     }
 }
@@ -238,7 +174,7 @@ class LostActivity : AppCompatActivity() {
         override fun run() {
             if (!graph.store.lostMode) {
                 runCatching { stopLockTask() }
-                startActivity(Intent(this@LostActivity, HomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                startActivity(HomeActivity.relaunchIntent(this@LostActivity))
                 finish()
                 return
             }

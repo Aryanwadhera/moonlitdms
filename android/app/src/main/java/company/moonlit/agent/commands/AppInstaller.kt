@@ -51,11 +51,20 @@ object ApkVerify {
 /** Download, verify (SHA-256 and signing cert), then silently install via PackageInstaller. */
 class AppInstaller(private val ctx: Context) {
 
-    suspend fun install(release: AppRelease): Result<Unit> {
+    /** Reports install progress for on-screen status. The percentage is null when the server sent no content length. */
+    interface Progress {
+        fun onDownload(pct: Int?) {}
+        fun onInstalling() {}
+    }
+
+    suspend fun install(release: AppRelease, progress: Progress? = null): Result<Unit> {
         val dir = File(ctx.cacheDir, "apks").apply { mkdirs() }
         val apk = File(dir, "${release.packageName}-${release.versionCode}.apk")
         try {
-            ctx.graph.client.download(release.url, apk)
+            progress?.onDownload(null)
+            ctx.graph.client.download(release.url, apk) { done, total ->
+                progress?.onDownload(if (total > 0) (done * 100 / total).toInt().coerceIn(0, 100) else null)
+            }
             val actual = withContext(Dispatchers.IO) { ApkVerify.sha256Hex(apk) }
             if (!actual.equals(release.sha256.trim().lowercase(), ignoreCase = true)) {
                 return Result.failure(IllegalStateException("sha256 mismatch"))
@@ -73,6 +82,7 @@ class AppInstaller(private val ctx: Context) {
                 ApkVerify.fingerprintEquals(release.signingCertSha256, MessageDigest.getInstance("SHA-256").digest(sig.toByteArray()))
             }
             if (!ok) return Result.failure(IllegalStateException("signing cert mismatch"))
+            progress?.onInstalling()
             return commit(apk, release.packageName)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
