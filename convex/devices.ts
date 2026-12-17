@@ -1,5 +1,6 @@
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
+import { activeAgentFor } from "./agent/util";
 import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { vActor, type Actor } from "./lib/actor";
 import { audit } from "./lib/audit";
@@ -346,6 +347,10 @@ export const update = internalMutation({
     }
 
     await ctx.db.patch(d._id, { ...changes, ...extra, updatedAt: Date.now() });
+    if ("locationId" in changes && changes.locationId !== d.locationId) {
+      const ad = await activeAgentFor(ctx, d._id);
+      if (ad) await ctx.db.patch(ad._id, { pinRev: (ad.pinRev ?? 0) + 1 }); // the exit codes differ per location, so the tablet refetches its policy
+    }
     await audit(ctx, { actor, action: "device.update", targetType: "device", targetId: d._id, deviceId: d._id, meta: { fields } });
     return { ok: true };
   },

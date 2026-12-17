@@ -48,61 +48,86 @@ object Kiosk {
 }
 
 /**
- * Support mode: lock task is OFF for the chosen time so staff can use Settings (for example Wi-Fi). User restrictions
- * stay on and nothing here can unenroll, factory reset or release the device. It ends on timeout, on "Lock now",
- * or on a reboot, and then lock task is re-entered and the kiosk relaunched.
+ * Unlocked mode (kept under the old "support session" name): lock task is OFF for the chosen time so staff can use the
+ * normal Android OS (launcher, Settings, other apps). User restrictions stay on and nothing here can unenroll, factory
+ * reset or release the device. It ends on timeout, "Lock now", a reboot or a remote `policy_change` / `lock`; then the
+ * agent re-applies lock task and the preferred HOME and relaunches the kiosk.
  */
 object SupportSession {
     fun isActive(ctx: Context): Boolean = SupportTiming.isActive(ctx.graph.store.supportUntil, System.currentTimeMillis())
 
     /** [by] is "pin" (staff at the tablet) or "remote" (the `support_session` command). */
-    fun start(ctx: Context, minutes: Int, by: String) {
+    fun start(ctx: Context, minutes: Int, by: String, codeId: String? = null, codeLabel: String? = null) {
         val g = ctx.graph
         val now = System.currentTimeMillis()
-        val until = SupportTiming.untilMs(now, minutes)
+        val m = SupportTiming.clampMinutes(minutes)
+        val until = SupportTiming.untilMs(now, m)
+        val label = codeLabel?.takeIf { it.isNotBlank() } ?: if (by == "remote") SupportTiming.REMOTE_LABEL else SupportCodes.DEVICE_LABEL
         val s = g.store
         s.supportStartedAt = now
         s.supportUntil = until
         s.supportBy = by
+        s.supportMinutes = m
+        s.supportCodeId = codeId
+        s.supportCodeLabel = label
         s.supportBootId = BootId.current(ctx)
         // Local audit, sent as telemetry `supportSession` in the next heartbeat.
-        s.pendingSupportSession = SupportTiming.telemetry(now, until, by).toString()
+        s.pendingSupportSession = SupportTiming.telemetry(now, until, by, codeId, label).toString()
         runCatching { g.applier.applySupportState(g.policy()) }
-        SupportNotification.post(ctx, until)
+        SupportNotification.post(ctx, label, until)
     }
 
-    /** Ends the session and re-enters lock task. [relaunch] sends Home straight back to the kiosk app. */
+    /** Adds the session's own duration again, capped at 4 hours from now. No code is needed while unlocked. Returns the new end time (0 when not unlocked). */
+    fun extend(ctx: Context): Long {
+        val s = ctx.graph.store
+        val now = System.currentTimeMillis()
+        if (!SupportTiming.isActive(s.supportUntil, now)) return 0
+        val until = SupportTiming.extendedUntilMs(s.supportUntil, now, s.supportMinutes.takeIf { it > 0 } ?: SupportTiming.MIN_MINUTES)
+        s.supportUntil = until
+        s.pendingSupportSession = SupportTiming.telemetry(s.supportStartedAt, until, s.supportBy ?: "pin", s.supportCodeId, s.supportCodeLabel).toString()
+        SupportNotification.post(ctx, s.supportCodeLabel ?: SupportCodes.DEVICE_LABEL, until)
+        return until
+    }
+
+    /**
+     * Ends the session and relocks: clears the session, re-applies the lock-task allowlist and features, the status bar and
+     * the preferred HOME, then relaunches the kiosk (which starts it in lock task). [relaunch] false is for boot, where the boot flow launches HOME itself.
+     */
     fun end(ctx: Context, relaunch: Boolean = true) {
         val g = ctx.graph
         g.store.supportUntil = 0
         runCatching { g.applier.applySupportState(g.policy()) }
+        runCatching { g.applier.reassertHome() }
         SupportNotification.cancel(ctx)
         if (relaunch) runCatching { ctx.startActivity(HomeActivity.relaunchIntent(ctx)) }
+    }
+
+    /** A remote `policy_change` or `lock` relocks an open session. Does nothing when locked already. */
+    fun relock(ctx: Context) {
+        if (ctx.graph.store.supportUntil != 0L) end(ctx)
     }
 
     /** Ends a session that timed out or survived a reboot. Safe to call at any time. */
     fun reconcile(ctx: Context, relaunch: Boolean = true) {
         val s = ctx.graph.store
-        if (SupportTiming.shouldEnd(s.supportUntil, System.currentTimeMillis(), s.supportBootId, BootId.current(ctx))) end(ctx, relaunch)
+        if (Relock.reasonForTick(s.supportUntil, System.currentTimeMillis(), s.supportBootId, BootId.current(ctx)) != null) end(ctx, relaunch)
     }
 }
 
-/** The persistent "Support mode" notification: time left (system countdown) and a "Lock now" action. */
+/** The persistent unlocked-mode notification: who unlocked, when it relocks, with "Lock now" and "Extend" actions. */
 object SupportNotification {
     private const val CHANNEL = "support_mode"
     private const val ID = 2
 
-    fun post(ctx: Context, untilMs: Long) {
+    fun post(ctx: Context, label: String, untilMs: Long) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Support mode", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Kiosk unlocked", NotificationManager.IMPORTANCE_LOW))
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        val lockNow = PendingIntent.getBroadcast(
-            ctx, 1, Intent(ctx, SupportActionReceiver::class.java).setAction(SupportActionReceiver.ACTION_LOCK_NOW).setPackage(ctx.packageName), flags,
-        )
+        fun action(code: Int, a: String) = PendingIntent.getBroadcast(ctx, code, Intent(ctx, SupportActionReceiver::class.java).setAction(a).setPackage(ctx.packageName), flags)
         val open = PendingIntent.getActivity(ctx, 2, Intent(ctx, HomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), flags)
         val n: Notification = NotificationCompat.Builder(ctx, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat)
-            .setContentTitle("Support mode is on")
+            .setContentTitle(SupportTiming.unlockedText(label, untilMs))
             .setContentText("The tablet locks again when the timer ends")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -111,7 +136,8 @@ object SupportNotification {
             .setShowWhen(true)
             .setWhen(untilMs)
             .setContentIntent(open)
-            .addAction(0, "Lock now", lockNow)
+            .addAction(0, "Lock now", action(1, SupportActionReceiver.ACTION_LOCK_NOW))
+            .addAction(0, "Extend", action(3, SupportActionReceiver.ACTION_EXTEND))
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .build()
         runCatching { nm.notify(ID, n) }

@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.provider.Settings
 import company.moonlit.agent.admin.Dpm
 import company.moonlit.agent.kiosk.HomeActivity
+import company.moonlit.agent.kiosk.Relock
 import company.moonlit.agent.util.AgentStore
 
 /**
@@ -98,6 +99,11 @@ class PolicyApplier(private val ctx: Context, private val store: AgentStore) {
             else -> null
         }
         dpm.setSystemUpdatePolicy(admin, p)
+    }
+
+    /** Idempotent: re-asserts the agent as the persistent preferred HOME (called on every relock). */
+    fun reassertHome() {
+        if (Relock.shouldReassertHome(supportActive(), d.isOwner)) setPreferredHome()
     }
 
     private fun setPreferredHome() {

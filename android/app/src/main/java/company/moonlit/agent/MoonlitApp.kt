@@ -21,8 +21,16 @@ class AgentGraph(val app: Context) {
 
     fun policy(): Policy? = store.policyJson?.let { runCatching { Policy.parse(it) }.getOrNull() }
 
-    /** Valid support PIN verifier from the last policy fetch, or null (support exit disabled). */
-    fun supportPin(): company.moonlit.agent.kiosk.SupportPin? = company.moonlit.agent.kiosk.SupportPin.parse(store.supportPinJson)
+    /** Valid exit codes from the last policy fetch (device PIN plus store codes); empty means the exit is disabled. */
+    fun supportCodes(): List<company.moonlit.agent.kiosk.SupportCode> {
+        val stored = store.supportCodesJson
+        // An update from 1.1.x keeps the legacy single PIN until the next policy fetch.
+        if (stored == null) {
+            val legacy = runCatching { org.json.JSONObject(store.supportPinJson ?: "") }.getOrNull()
+            return company.moonlit.agent.kiosk.SupportCodes.parseStored(company.moonlit.agent.kiosk.SupportCodes.normalizedJson(null, legacy))
+        }
+        return company.moonlit.agent.kiosk.SupportCodes.parseStored(stored)
+    }
 }
 
 class MoonlitApp : Application() {

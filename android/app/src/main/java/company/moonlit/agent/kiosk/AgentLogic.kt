@@ -135,8 +135,10 @@ object KioskUpdate {
 
 object SupportTiming {
     const val MIN_MINUTES = 5
-    const val MAX_MINUTES = 30
-    val STAFF_CHOICES_MIN = listOf(5, 10, 30)
+    const val MAX_MINUTES = 240
+    /** Exit choices on the tablet: 15 minutes, 1 hour, 4 hours. */
+    val STAFF_CHOICES_MIN = listOf(15, 60, 240)
+    const val REMOTE_LABEL = "MyMoonlit admin"
 
     fun clampMinutes(m: Int): Int = m.coerceIn(MIN_MINUTES, MAX_MINUTES)
 
@@ -144,6 +146,18 @@ object SupportTiming {
     fun remoteMinutes(raw: Int): Int? = if (raw <= 0) null else clampMinutes(raw)
 
     fun untilMs(nowMs: Long, minutes: Int): Long = nowMs + clampMinutes(minutes) * 60_000L
+
+    /** "1 hour", "4 hours", "15 minutes". */
+    fun durationLabel(minutes: Int): String = when {
+        minutes % 60 == 0 && minutes >= 60 -> if (minutes == 60) "1 hour" else "${minutes / 60} hours"
+        else -> "$minutes minutes"
+    }
+
+    /** Extend adds [minutes] again, but never lets the session end more than [MAX_MINUTES] from [nowMs]. Never shortens it. */
+    fun extendedUntilMs(untilMs: Long, nowMs: Long, minutes: Int): Long {
+        val cap = nowMs + MAX_MINUTES * 60_000L
+        return maxOf(untilMs, minOf(untilMs + clampMinutes(minutes) * 60_000L, cap))
+    }
 
     fun remainingMs(untilMs: Long, nowMs: Long): Long = (untilMs - nowMs).coerceAtLeast(0)
 
@@ -161,12 +175,74 @@ object SupportTiming {
 
     fun clock(remainingMs: Long): String {
         val s = (remainingMs.coerceAtLeast(0) + 999) / 1000
-        return "%d:%02d".format(s / 60, s % 60)
+        return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, (s % 3600) / 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
     }
 
-    /** Telemetry `supportSession { startedAt, until, by }`; `by` is "pin" or "remote". */
-    fun telemetry(startedAt: Long, until: Long, by: String): JSONObject =
-        JSONObject().put("startedAt", startedAt).put("until", until).put("by", if (by == "remote") "remote" else "pin")
+    /** Local wall-clock HH:MM of the relock time. */
+    fun relockClock(untilMs: Long, tz: java.util.TimeZone = java.util.TimeZone.getDefault()): String {
+        val f = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US)
+        f.timeZone = tz
+        return f.format(java.util.Date(untilMs))
+    }
+
+    /** "Kiosk unlocked by <label> — relocks at HH:MM". */
+    fun unlockedText(label: String, untilMs: Long, tz: java.util.TimeZone = java.util.TimeZone.getDefault()): String =
+        "Kiosk unlocked by $label \u2014 relocks at ${relockClock(untilMs, tz)}"
+
+    /** Telemetry `supportSession { startedAt, until, by, codeId?, codeLabel? }`; `by` is "pin" or "remote". */
+    fun telemetry(startedAt: Long, until: Long, by: String, codeId: String? = null, codeLabel: String? = null): JSONObject {
+        val j = JSONObject().put("startedAt", startedAt).put("until", until).put("by", if (by == "remote") "remote" else "pin")
+        if (!codeId.isNullOrBlank()) j.put("codeId", codeId)
+        if (!codeLabel.isNullOrBlank()) j.put("codeLabel", codeLabel)
+        return j
+    }
+}
+
+/** Why the kiosk is relocked, and what a relock must do. All of these end the unlocked session. */
+enum class RelockReason { TIMEOUT, LOCK_NOW, REBOOT, REMOTE_POLICY_CHANGE, REMOTE_LOCK }
+
+enum class RelockStep { CLEAR_SESSION, REAPPLY_LOCK_TASK_ALLOWLIST, REASSERT_PREFERRED_HOME, DISABLE_STATUS_BAR, RESTART_LOCK_TASK, RELAUNCH_KIOSK }
+
+object Relock {
+    /** The order matters: state first, then restrictions/HOME, then lock task, then the kiosk app. After a reboot the boot flow itself launches HOME. */
+    fun steps(reason: RelockReason): List<RelockStep> {
+        val all = listOf(
+            RelockStep.CLEAR_SESSION, RelockStep.REAPPLY_LOCK_TASK_ALLOWLIST, RelockStep.REASSERT_PREFERRED_HOME,
+            RelockStep.DISABLE_STATUS_BAR, RelockStep.RESTART_LOCK_TASK, RelockStep.RELAUNCH_KIOSK,
+        )
+        return if (reason == RelockReason.REBOOT) all - RelockStep.RELAUNCH_KIOSK else all
+    }
+
+    /** Remote commands that end an open unlocked session. `support_session` itself must not. */
+    fun reasonForCommand(type: String): RelockReason? = when (type) {
+        "policy_change" -> RelockReason.REMOTE_POLICY_CHANGE
+        "lock" -> RelockReason.REMOTE_LOCK
+        else -> null
+    }
+
+    fun reasonForTick(untilMs: Long, nowMs: Long, startBootId: String?, currentBootId: String?): RelockReason? = when {
+        !SupportTiming.shouldEnd(untilMs, nowMs, startBootId, currentBootId) -> null
+        untilMs > nowMs -> RelockReason.REBOOT
+        else -> RelockReason.TIMEOUT
+    }
+
+    /**
+     * While unlocked the agent keeps the persistent preferred HOME (it shows the app launcher), so it is never cleared
+     * and there is nothing to restore except re-asserting it. Whether to re-assert: always on relock, idempotent.
+     */
+    fun shouldReassertHome(sessionActive: Boolean, isOwner: Boolean): Boolean = !sessionActive && isOwner
+}
+
+/** One launchable app for the unlocked home screen. */
+data class AppEntry(val pkg: String, val label: String)
+
+object AppGrid {
+    /** Launchable apps for the grid: one per package, the agent itself left out, sorted by label (case-insensitive). */
+    fun select(entries: List<AppEntry>, ownPackage: String): List<AppEntry> =
+        entries.filter { it.pkg != ownPackage && it.pkg.isNotBlank() }
+            .map { it.copy(label = it.label.ifBlank { it.pkg }) }
+            .distinctBy { it.pkg }
+            .sortedWith(compareBy({ it.label.lowercase() }, { it.pkg }))
 }
 
 /** What the Home screen should show. */
@@ -202,10 +278,10 @@ object HomeRouter {
         else -> HomeRoute.LAUNCH_KIOSK
     }
 
-    /** Staff exit asks for the PIN when one is set; otherwise the panel explains how to get support mode. */
-    fun staffExitNeedsPin(pinPresent: Boolean): Boolean = pinPresent
+    /** "Exit kiosk" asks for a code when at least one exists; otherwise the panel says how to get one. */
+    fun exitNeedsCode(codesPresent: Boolean): Boolean = codesPresent
 
-    const val NO_PIN_MESSAGE = "No staff PIN set. An admin can set one in MyMoonlit, or open support mode remotely."
+    const val NO_CODE_MESSAGE = SupportCodes.NO_CODE_MESSAGE
 }
 
 object SplashLogic {

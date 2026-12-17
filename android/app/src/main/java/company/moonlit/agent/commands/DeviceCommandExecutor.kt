@@ -15,6 +15,7 @@ import company.moonlit.agent.kiosk.LostActivity
 import company.moonlit.agent.kiosk.MessageActivity
 import company.moonlit.agent.kiosk.NoticeController
 import company.moonlit.agent.kiosk.Notices
+import company.moonlit.agent.kiosk.Relock
 import company.moonlit.agent.kiosk.SupportSession
 import company.moonlit.agent.kiosk.SupportTiming
 import company.moonlit.agent.sync.AgentService
@@ -66,6 +67,8 @@ class DeviceCommandExecutor(
             "lock" -> {
                 delay(Notices.LEAD_MS)
                 dpm.lockNow()
+                // A remote lock also relocks the kiosk if staff had unlocked it.
+                if (Relock.reasonForCommand(cmd.type) != null) SupportSession.relock(ctx)
                 Outcome.done()
             }
             "start_lost_mode" -> {
@@ -79,7 +82,8 @@ class DeviceCommandExecutor(
             "reset_unlock_pin", "policy_change" -> {
                 // reset_unlock_pin only causes a refetch: the new PIN verifier arrives as `supportPin` with the policy.
                 engine.syncPolicy(force = true)
-                Outcome.done(JSONObject().put("policyVersion", g.store.policyVersionApplied).put("hasPin", g.supportPin() != null))
+                if (Relock.reasonForCommand(cmd.type) != null) SupportSession.relock(ctx)
+                Outcome.done(JSONObject().put("policyVersion", g.store.policyVersionApplied).put("hasPin", g.supportCodes().isNotEmpty()))
             }
             "wipe" -> wipe(cmd)
             "release" -> {
@@ -151,10 +155,10 @@ class DeviceCommandExecutor(
         return o
     }
 
-    /** C2: open staff support mode for `params.minutes` (5..30) without a PIN. Restrictions stay on. */
+    /** Opens the unlocked session for `params.minutes` (5..240) without a code, labelled "MyMoonlit admin". Restrictions stay on. */
     private fun supportSession(p: JSONObject): Outcome {
-        val minutes = SupportTiming.remoteMinutes(p.optInt("minutes", 0)) ?: return Outcome.failed("minutes required (5..30)")
-        SupportSession.start(ctx, minutes, "remote")
+        val minutes = SupportTiming.remoteMinutes(p.optInt("minutes", 0)) ?: return Outcome.failed("minutes required (5..240)")
+        SupportSession.start(ctx, minutes, "remote", null, SupportTiming.REMOTE_LABEL)
         return Outcome.done(JSONObject().put("minutes", minutes).put("until", g.store.supportUntil))
     }
 

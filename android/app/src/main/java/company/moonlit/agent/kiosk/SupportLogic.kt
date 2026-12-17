@@ -1,6 +1,7 @@
 package company.moonlit.agent.kiosk
 
 import company.moonlit.agent.util.KvStore
+import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.Base64
@@ -60,6 +61,60 @@ class SupportPin private constructor(val iterations: Int, private val salt: Byte
             return t
         }
     }
+}
+
+/** One exit code of this tablet: the device PIN (id "device") or a store exit code. [label] is shown and reported, never the code. */
+data class SupportCode(val id: String, val label: String, val pin: SupportPin)
+
+/**
+ * The exit codes from `GET /agent/v1/policy`: `supportPins: [{ id, label, alg, iterations, salt, hash }]`.
+ * When `supportPins` is absent the legacy single `supportPin` counts as `{ id: "device", label: "Device PIN" }`.
+ * Entries with an unknown alg, weak iterations or malformed fields are dropped.
+ */
+object SupportCodes {
+    const val DEVICE_ID = "device"
+    const val DEVICE_LABEL = "Device PIN"
+    const val MAX_CODES = 50
+    private const val MAX_TEXT = 64
+
+    /** Valid entries, as raw JSON objects (so they can be stored and re-parsed). A present `supportPins` wins over the legacy field. */
+    fun validEntries(pins: JSONArray?, legacy: JSONObject?): List<JSONObject> {
+        val out = ArrayList<JSONObject>()
+        val seen = HashSet<String>()
+        fun add(o: JSONObject, defaultId: String?, defaultLabel: String?) {
+            if (out.size >= MAX_CODES || SupportPin.parse(o) == null) return
+            val id = o.optString("id").ifBlank { defaultId.orEmpty() }.take(MAX_TEXT)
+            if (id.isBlank() || !seen.add(id)) return
+            val label = o.optString("label").ifBlank { defaultLabel ?: id }.take(MAX_TEXT)
+            out.add(JSONObject(o.toString()).put("id", id).put("label", label))
+        }
+        if (pins != null) {
+            for (i in 0 until pins.length()) pins.optJSONObject(i)?.let { add(it, null, null) }
+        } else if (legacy != null) {
+            add(legacy, DEVICE_ID, DEVICE_LABEL)
+        }
+        return out
+    }
+
+    fun normalizedJson(pins: JSONArray?, legacy: JSONObject?): String = JSONArray(validEntries(pins, legacy)).toString()
+
+    /** Parses what [normalizedJson] stored. */
+    fun parseStored(json: String?): List<SupportCode> {
+        if (json.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val a = JSONArray(json)
+            validEntries(a, null).mapNotNull { o -> SupportPin.parse(o)?.let { SupportCode(o.getString("id"), o.getString("label"), it) } }
+        }.getOrDefault(emptyList())
+    }
+
+    /** Checks [entered] against EVERY code (no early exit, so timing does not reveal which entry matched). */
+    fun match(codes: List<SupportCode>, entered: String): SupportCode? {
+        var found: SupportCode? = null
+        for (c in codes) if (c.pin.verify(entered) && found == null) found = c
+        return found
+    }
+
+    const val NO_CODE_MESSAGE = "No exit code set for this tablet. Ask your Moonlit admin to add a store exit code in MyMoonlit."
 }
 
 /**
