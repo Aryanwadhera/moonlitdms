@@ -241,7 +241,7 @@ Ticket redemption, called by the browser:
   - `via: "portal"` (required for protective and destructive ops and for approvals).
   - `soleAdmin?: boolean`: MyMoonlit sets it to true only when the actor is `staff_owner` and no other active `staff_owner` or `staff_admin` exists.
 
-Device endpoints (`/agent/v1/*`) are not RPC: they are specified in `docs/AGENT.md` sections 4 and 5. Precision: `serverTime` is in every response, errors included; the app catalog route returns `sha256` and `signingCertSha256` as lowercase hex; a GET's `bh` is the hash of the empty string (an empty `bh` is also accepted).
+Device endpoints (`/agent/v1/*`) are not RPC: they are specified in `docs/AGENT.md` sections 4 and 5 (including `GET /agent/v1/device-info`, the read-only, device-authenticated summary of the tablet's own record that agent >= 1.3.0 shows while unlocked: last-4 values only, no money, notes or files). Precision: `serverTime` is in every response, errors included; the app catalog route returns `sha256` and `signingCertSha256` as lowercase hex; a GET's `bh` is the hash of the empty string (an empty `bh` is also accepted).
 
 MDM webhook (not part of the RPC): `POST /mdm/pubsub`. It accepts Google Pub/Sub push with a Google-signed OIDC token, whose audience is `AMAPI_PUBSUB_AUDIENCE` and whose email is `AMAPI_PUBSUB_SERVICE_ACCOUNT`.
 
