@@ -6,7 +6,7 @@ import { SYSTEM, type Actor } from "./actor";
 export async function audit(
   ctx: MutationCtx,
   e: {
-    actor: Actor | typeof SYSTEM;
+    actor: Pick<Actor, "sub" | "name"> | typeof SYSTEM;
     action: string;
     targetType: string;
     targetId: string;

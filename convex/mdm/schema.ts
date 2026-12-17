@@ -1,18 +1,29 @@
 import { defineTable } from "convex/server";
 import { v } from "convex/values";
+import { COMMAND_TYPES_ALL, type CommandType } from "./catalog";
 
 // MDM tables (Phase 2/3). Owned by the MDM workstream (convex/mdm/**).
 // Engine-agnostic: provider = "fake" | "amapi" (later "agent" / "headwind").
 
 export const vMdmCommandType = v.union(
-  v.literal("lock"),
-  v.literal("reboot"),
-  v.literal("start_lost_mode"),
-  v.literal("stop_lost_mode"),
-  v.literal("clear_app_data"),
-  v.literal("wipe"),
-  v.literal("policy_change"),
+  ...(COMMAND_TYPES_ALL.map((t) => v.literal(t)) as unknown as [ReturnType<typeof v.literal<CommandType>>]),
 );
+
+export const COMMAND_STATUSES = [
+  "awaiting_approval",
+  "approved",
+  "pending",
+  "received",
+  "running",
+  "done",
+  "failed",
+  "expired",
+  "rejected",
+  "cancelled",
+] as const;
+export type CommandStatus = (typeof COMMAND_STATUSES)[number];
+export const vCommandStatus = v.union(...(COMMAND_STATUSES.map((x) => v.literal(x)) as unknown as [ReturnType<typeof v.literal<CommandStatus>>]));
+export const vTier = v.union(v.literal("safe"), v.literal("standard"), v.literal("protective"), v.literal("destructive"));
 
 export const mdmTables = {
   // Singleton-ish: one row per provider connection (enterprise name is not secret).
@@ -78,6 +89,49 @@ export const mdmTables = {
       }),
     ),
     identityMismatch: v.optional(v.array(v.string())),
+    // Provider `agent` only (docs/AGENT.md section 5). All optional, so the AMAPI path is unchanged.
+    agentVersion: v.optional(v.string()),
+    policyVersionApplied: v.optional(v.number()),
+    batteryCharging: v.optional(v.boolean()),
+    batteryPlugged: v.optional(v.string()),
+    batteryHealth: v.optional(v.string()),
+    batteryTempC: v.optional(v.number()),
+    memoryAvailBytes: v.optional(v.number()),
+    memoryTotalBytes: v.optional(v.number()),
+    androidSdk: v.optional(v.number()),
+    buildId: v.optional(v.string()),
+    uptimeMs: v.optional(v.number()),
+    bootAt: v.optional(v.number()),
+    screenOn: v.optional(v.boolean()),
+    kioskPackage: v.optional(v.string()),
+    kioskInLockTask: v.optional(v.boolean()),
+    kioskForeground: v.optional(v.boolean()),
+    kioskLastForegroundAt: v.optional(v.number()),
+    network: v.optional(
+      v.object({
+        type: v.string(),
+        ssid: v.optional(v.string()),
+        rssi: v.optional(v.number()),
+        ip: v.optional(v.string()),
+        carrier: v.optional(v.string()),
+        signalLevel: v.optional(v.number()),
+      }),
+    ),
+    // ICCIDs are never stored here: only the last 4 digits and whether the hash matched a deviceConnections row.
+    sims: v.optional(
+      v.array(
+        v.object({
+          slot: v.number(),
+          carrier: v.optional(v.string()),
+          phoneNumber: v.optional(v.string()),
+          iccidLast4: v.optional(v.string()),
+          match: v.union(v.literal("matched"), v.literal("other_device"), v.literal("unregistered"), v.literal("unknown")),
+        }),
+      ),
+    ),
+    // Last location the device sent (telemetry with reportLocation, or a locate result). Kept until a newer one arrives.
+    location: v.optional(v.object({ lat: v.number(), lng: v.number(), accuracyM: v.optional(v.number()), at: v.number() })),
+    errors: v.optional(v.array(v.object({ code: v.string(), at: v.optional(v.number()) }))),
     syncedAt: v.number(),
   })
     .index("by_device", ["deviceId"])
@@ -93,29 +147,43 @@ export const mdmTables = {
     resolvedAt: v.optional(v.number()),
   }).index("by_provider_device", ["providerDeviceName"]),
 
-  // Two-step destructive actions: request → confirm (same actor, within 2 min) → execute.
+  // Commands for every provider. Tiers and the approval rule: convex/mdm/catalog.ts, docs/AGENT.md section 2.
   mdmCommands: defineTable({
-    deviceId: v.id("devices"),
+    deviceId: v.optional(v.id("devices")), // absent for policy proposals and catalog publishes
+    targetKey: v.optional(v.string()), // policy key or package name when there is no device (the approver's phrase)
     type: vMdmCommandType,
+    tier: v.optional(vTier), // optional only so rows from before the agent release still validate
     reason: v.string(),
     params: v.optional(v.any()),
     requestedBySub: v.string(),
     requestedByName: v.optional(v.string()),
+    requestedByRole: v.optional(v.string()),
     requestedAt: v.number(),
-    confirmDeadline: v.number(),
-    confirmedAt: v.optional(v.number()),
-    status: v.union(
-      v.literal("awaiting_confirm"),
-      v.literal("pending"),
-      v.literal("done"),
-      v.literal("failed"),
-      v.literal("expired"),
-      v.literal("cancelled"),
-    ),
+    via: v.optional(v.string()), // portal | apikey
+    status: vCommandStatus,
+    approvalDeadline: v.optional(v.number()),
+    approvedBySub: v.optional(v.string()),
+    approvedByName: v.optional(v.string()),
+    approvedAt: v.optional(v.number()),
+    selfApproved: v.optional(v.boolean()),
+    selfApproveReason: v.optional(v.string()),
+    rejectedBySub: v.optional(v.string()),
+    rejectedByName: v.optional(v.string()),
+    rejectedAt: v.optional(v.number()),
+    rejectReason: v.optional(v.string()),
+    expiresAt: v.optional(v.number()), // delivery deadline once approved or pending
+    receivedAt: v.optional(v.number()),
+    startedAt: v.optional(v.number()),
+    result: v.optional(v.any()),
     providerOperation: v.optional(v.string()),
     error: v.optional(v.string()),
     doneAt: v.optional(v.number()),
+    // Legacy two-step flow (removed). Kept optional so old rows validate.
+    confirmDeadline: v.optional(v.number()),
+    confirmedAt: v.optional(v.number()),
   })
     .index("by_device", ["deviceId", "requestedAt"])
-    .index("by_status", ["status"]),
+    .index("by_status", ["status"])
+    .index("by_requested", ["requestedAt"])
+    .index("by_operation", ["providerOperation"]),
 };

@@ -11,7 +11,7 @@ This is Moonlit's **internal** device management backend: inventory, per-device 
 - People are keyed on the Moonlit One `sub`, never email. Money is integer cents plus a currency. Dates are epoch ms. Enums are defined once in `convex/shared.ts`.
 - Uniqueness (asset tag, serial, IMEI, ICCID, Passport id, MDM device name) is enforced in mutations among non-retired rows.
 - Errors are thrown as `ConvexError({ code, message })` using codes from `docs/API.md`. Messages must be safe to show to the admin.
-- **MDM**: all engine calls go through `convex/mdm/provider.ts` (the `MdmProvider` interface). Dev, preview and tests use the `fake` provider. `amapi` is only used when `MDM_PROVIDER=amapi`, which is prod only. Destructive commands use a two-step flow: request, then a confirm from the same `sub` within 2 minutes with the typed phrase.
+- **MDM**: all engine calls go through `convex/mdm/provider.ts` (the `MdmProvider` interface). Dev, preview and tests use the `fake` provider. `amapi` is only used when `MDM_PROVIDER=amapi`, which is prod only. Commands have tiers (`convex/mdm/catalog.ts`): protective and destructive ones need `actor.via === "portal"`, and destructive ones need approval by a different admin within 60 minutes (`docs/AGENT.md` section 2). API keys (`/api/v1/ext`) never reach protective or destructive ops.
 - Do not change the Passport or MyMoonlit repos from here.
 
 ## Layout
@@ -21,7 +21,8 @@ This is Moonlit's **internal** device management backend: inventory, per-device 
 - `convex/http.ts`: `/api/v1/health`, `/api/v1/rpc`, `/files/upload`, `/files/download`, `/mdm/pubsub`.
 - `convex/rpc.ts`: the op → handler dispatch table.
 - `convex/devices.ts`, `locations.ts`, `insurance.ts`, `connections.ts`, `files.ts`, `audit.ts`, `reports.ts`, `crons.ts`.
-- `convex/mdm/*`: `provider.ts`, `fake.ts`, `amapi.ts`, `enroll.ts`, `commands.ts`, `sync.ts`, `policies.ts`, `pubsub.ts`, `rpc.ts` (MDM ops, registered into the main dispatch).
+- `convex/agent/*`: the Moonlit Agent provider (device endpoints, catalog, policies, enroll). `convex/apiKeys.ts` and `convex/ext.ts`: API keys.
+- `convex/mdm/*`: `catalog.ts` (command tiers), `provider.ts`, `fake.ts`, `amapi.ts`, `enroll.ts`, `commands.ts`, `sync.ts`, `policies.ts`, `pubsub.ts`, `rpc.ts` (MDM ops, registered into the main dispatch).
 - `tests/`: `convex-test` plus vitest (edge-runtime).
 
 ## Before every PR
