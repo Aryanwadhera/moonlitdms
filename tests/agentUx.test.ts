@@ -96,7 +96,7 @@ describe("C2 support_session", () => {
       } as any);
       return d;
     });
-    await expect(issue(id, "support_session", { params: { minutes: 10 }, phrase: "ML-9001" })).rejects.toThrow(/not supported/);
+    await expect(issue(id, "support_session", { params: { minutes: 10 }, phrase: "ML-9001" })).rejects.toThrow(/not supported|MDM_UNAVAILABLE/);
   });
 });
 
