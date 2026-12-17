@@ -115,7 +115,6 @@ describe("break-glass self-approval", () => {
 
   it("works only when all four conditions hold, and audits approval.self", async () => {
     const d = await ownerRequest();
-    vi.setSystemTime(Date.now() + 15 * MIN + 1000);
     const r: any = await approve(d.commandId, d.assetTag, sole, "I am the only admin");
     expect(r.status).toBe("approved");
     expect(await cmd(d.commandId)).toMatchObject({ selfApproved: true, selfApproveReason: "I am the only admin", approvedBySub: "sub_owner" });
@@ -139,10 +138,11 @@ describe("break-glass self-approval", () => {
     await expect(approve(d.commandId, d.assetTag, { ...owner, soleAdmin: false }, "reason")).rejects.toThrow(/different admin/);
   });
 
-  it("3: refused before the 15 minute hold", async () => {
+  it("3: the sole owner can self-approve immediately (no hold)", async () => {
     const d = await ownerRequest();
-    vi.setSystemTime(Date.now() + 15 * MIN - 1000);
-    await expect(approve(d.commandId, d.assetTag, sole, "reason")).rejects.toThrow(/opens/);
+    const r: any = await approve(d.commandId, d.assetTag, sole, "Only admin, approving now");
+    expect(r.status).toBe("approved");
+    expect(await cmd(d.commandId)).toMatchObject({ selfApproved: true });
   });
 
   it("4: refused without a reason", async () => {

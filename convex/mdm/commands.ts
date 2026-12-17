@@ -212,7 +212,7 @@ export const approve = internalMutation({
     const self = actor.sub === c.requestedBySub;
     let selfReason: string | undefined;
     if (self) {
-      // Break-glass: only the founder-owner while no other active admin exists, after a hold, with a second reason.
+      // Break-glass: only the founder-owner while no other active admin exists, with a second reason (hold: BREAK_GLASS_HOLD_MS, currently 0).
       if (c.requestedByRole !== "staff_owner" || actor.role !== "staff_owner" || actor.soleAdmin !== true) {
         fail("FORBIDDEN", "A different admin or owner must approve this request");
       }

@@ -217,7 +217,8 @@ export const REENROLL_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export const WIPE_RECENT_MS = 10 * 60 * 1000;
 export const APPROVAL_WINDOW_MS = 60 * 60 * 1000;
-export const BREAK_GLASS_HOLD_MS = 15 * 60 * 1000;
+// Founder decision 2026-12-17: while the owner is the sole admin, self-approval is available immediately (no hold).
+export const BREAK_GLASS_HOLD_MS = 0;
 /** How long an approved or pending command stays deliverable to the device. */
 export const DELIVERY_TTL_MS = 24 * 60 * 60 * 1000;
 export const SAFE_DELIVERY_TTL_MS = 15 * 60 * 1000;

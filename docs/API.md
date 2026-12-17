@@ -193,7 +193,7 @@ Ticket redemption, called by the browser:
   - **`mdm.command.approve`**
     - args: `{ commandId, phrase, selfApproveReason? }`
     - `phrase` = the asset tag. The approver must be a **different** admin or owner.
-    - Break-glass self-approval: only when the requester is `staff_owner`, the token carries `soleAdmin: true`, 15 minutes have passed since the request, and `selfApproveReason` is given.
+    - Break-glass self-approval: only when the requester is `staff_owner`, the token carries `soleAdmin: true`, and `selfApproveReason` is given. There is no waiting period (founder decision 2026-12-17).
   - **`mdm.command.reject`**: args `{ commandId, reason }`.
   - **`mdm.command.cancel`**: args `{ commandId }`, for the requester or any admin. Allowed while the command is `awaiting_approval`, `approved`, `pending` or `received`; once the device reports `running`, it returns CONFLICT. A cancelled `received` command never runs, because the agent's `running` ack gets `cancelled` back and aborts.
   - **`mdm.command.list`**: args `{ deviceId?, status?, cursor? }`. Each row carries `label`, the same short human text the tablet shows (e.g. "Restart", "Open support mode").
