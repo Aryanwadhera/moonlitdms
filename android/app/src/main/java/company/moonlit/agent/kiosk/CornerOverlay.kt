@@ -9,6 +9,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import company.moonlit.agent.graph
 
 /**
  * A transparent 72dp touch target in the bottom-right corner, drawn over the kiosk app, so the
@@ -27,7 +28,7 @@ class CornerOverlay(private val ctx: Context) {
         val size = (72 * ctx.resources.displayMetrics.density).toInt()
         val v = View(ctx)
         v.setOnTouchListener { _, ev ->
-            if (ev.action == MotionEvent.ACTION_DOWN && detector.onTap(System.currentTimeMillis())) {
+            if (ev.action == MotionEvent.ACTION_DOWN && detector.onTap(System.currentTimeMillis()) && ctx.graph.supportPin() != null) {
                 ctx.startActivity(
                     Intent(ctx, PinActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                     Kiosk.lockTaskOptions(),

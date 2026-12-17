@@ -1,6 +1,7 @@
 package company.moonlit.agent.commands
 
 import android.app.admin.DevicePolicyManager
+import android.content.pm.ApplicationInfo
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
@@ -55,12 +56,12 @@ class DeviceCommandExecutor(
             }
             "start_lost_mode" -> startLost(cmd.params)
             "stop_lost_mode" -> stopLost()
-            "clear_app_data" -> clearAppData(cmd.params.optString("package"))
-            "uninstall_app" -> uninstallApp(cmd.params.optString("package"))
+            "clear_app_data" -> clearAppData(cmd.params.optString("packageName"))
+            "uninstall_app" -> uninstallApp(cmd.params.optString("packageName"))
             "reset_unlock_pin", "policy_change" -> {
-                // The new PIN hash (and any other change) travels in the policy.
-                val p = engine.syncPolicy(force = true)
-                Outcome.done(JSONObject().put("policyVersion", g.store.policyVersionApplied).put("hasPin", p?.adminUnlockPinHash != null))
+                // reset_unlock_pin only causes a refetch: the new PIN verifier arrives as `supportPin` with the policy.
+                engine.syncPolicy(force = true)
+                Outcome.done(JSONObject().put("policyVersion", g.store.policyVersionApplied).put("hasPin", g.supportPin() != null))
             }
             "wipe" -> wipe(cmd)
             "release" -> release()
@@ -158,8 +159,7 @@ class DeviceCommandExecutor(
     }
 
     private suspend fun clearAppData(pkg: String): Outcome {
-        if (pkg.isEmpty()) return Outcome.failed("package required")
-        if (pkg == ctx.packageName) return Outcome.failed("refusing to clear agent data")
+        PackageGuard.refusal(pkg, ctx.packageName, requireNonSystem = false) { isSystemPackage(it) }?.let { return Outcome.failed(it) }
         val ok = withTimeoutOrNull(30_000) {
             suspendCancellableCoroutine<Boolean> { cont ->
                 dpm.clearApplicationUserData(admin, pkg, ctx.mainExecutor) { _, success -> if (cont.isActive) cont.resume(success) }
@@ -168,23 +168,31 @@ class DeviceCommandExecutor(
         return if (ok == true) Outcome.done() else Outcome.failed("clear data failed")
     }
 
+    private fun isSystemPackage(pkg: String): Boolean {
+        val flags = runCatching { ctx.packageManager.getApplicationInfo(pkg, 0).flags }.getOrNull() ?: return false
+        return flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+    }
+
     private suspend fun uninstallApp(pkg: String): Outcome {
-        if (pkg.isEmpty()) return Outcome.failed("package required")
-        if (pkg == ctx.packageName) return Outcome.failed("refusing to uninstall the agent")
+        PackageGuard.refusal(pkg, ctx.packageName, requireNonSystem = true) { isSystemPackage(it) }?.let { return Outcome.failed(it) }
         return installer.uninstall(pkg).fold({ Outcome.done() }, { Outcome.failed(it.message ?: "uninstall failed") })
     }
 
     private suspend fun wipe(cmd: Command): Outcome {
         // The server must know we are about to wipe, because after this we go silent. Do not wipe unless it does.
-        var acked = false
+        // It must also come back with a server status that is still live: a command cancelled or expired in the
+        // meantime must never reach wipeData.
+        var confirmed = false
         for (i in 0 until 3) {
-            if (g.client.ack(cmd.id, "running", null, null)) {
-                acked = true
+            val r = g.client.ack(cmd.id, "running", null, null)
+            if (r.aborted) return Outcome.failed("command ${r.status} on the server; not wiping")
+            if (r.confirmsRunning) {
+                confirmed = true
                 break
             }
             delay(2000)
         }
-        if (!acked) return Outcome.failed("could not acknowledge running before wipe; not wiping")
+        if (!confirmed) return Outcome.failed("server did not confirm running before wipe; not wiping")
         var flags = 0 // WIPE_RESET_PROTECTION_DATA stays off by default
         if (cmd.params.optBoolean("wipeExternal", false)) flags = flags or DevicePolicyManager.WIPE_EXTERNAL_STORAGE
         if (cmd.params.optBoolean("wipeResetProtection", false)) flags = flags or DevicePolicyManager.WIPE_RESET_PROTECTION_DATA
@@ -206,5 +214,19 @@ class DeviceCommandExecutor(
             kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { installer.uninstall(ctx.packageName) }
             AgentService.stop(ctx)
         })
+    }
+}
+
+/** Validates package names for clear_app_data / uninstall_app (params.packageName). */
+object PackageGuard {
+    private val NAME = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$")
+
+    /** Returns a refusal reason, or null when the operation may proceed. */
+    fun refusal(pkg: String, selfPackage: String, requireNonSystem: Boolean, isSystem: (String) -> Boolean): String? {
+        if (pkg.isEmpty()) return "packageName required"
+        if (pkg.length > 255 || !NAME.matches(pkg)) return "invalid packageName"
+        if (pkg == selfPackage) return "refusing to touch the agent itself"
+        if (requireNonSystem && isSystem(pkg)) return "refusing to uninstall a system package"
+        return null
     }
 }

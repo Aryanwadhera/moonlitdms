@@ -37,13 +37,22 @@ internal fun AppCompatActivity.label(text: String, size: Float = 18f): TextView 
     setPadding(0, 12, 0, 12)
 }
 
-/** Support PIN prompt. Five wrong tries lock it for a minute. */
+/**
+ * Support PIN prompt. PBKDF2 check against the server-provided `supportPin`. Five wrong tries lock it for a minute,
+ * then the wait doubles on every further failure up to 24 hours (persisted across reboots). With no `supportPin`
+ * the support exit is disabled and this screen closes immediately.
+ */
 class PinActivity : AppCompatActivity() {
     private lateinit var msg: TextView
     private lateinit var input: EditText
+    private lateinit var unlock: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (graph.supportPin() == null) {
+            finish()
+            return
+        }
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val col = column()
         col.addView(label("Support PIN", 26f))
@@ -57,7 +66,8 @@ class PinActivity : AppCompatActivity() {
         col.addView(input)
         msg = label("")
         col.addView(msg)
-        col.addView(Button(this).apply { text = "Unlock support"; setOnClickListener { submit() } })
+        unlock = Button(this).apply { text = "Unlock support"; setOnClickListener { submit() } }
+        col.addView(unlock)
         col.addView(Button(this).apply { text = "Cancel"; setOnClickListener { finish() } })
         setContentView(col)
     }
@@ -74,26 +84,46 @@ class PinActivity : AppCompatActivity() {
 
     private fun submit() {
         val store = graph.store
-        val now = System.currentTimeMillis()
-        if (store.pinLockedUntil > now) {
-            msg.text = "Too many attempts. Try again in ${(store.pinLockedUntil - now) / 1000}s."
+        val lockout = PinLockout(store.kvStore)
+        val remaining = lockout.remainingMs()
+        if (remaining > 0) {
+            msg.text = "Too many attempts. Try again in ${formatWait(remaining)}."
             return
         }
-        val hash = graph.policy()?.adminUnlockPinHash
-        if (PinVerifier.verify(input.text.toString(), hash)) {
-            store.pinFailures = 0
-            SupportSession.start(this)
-            startActivity(Intent(this, SupportActivity::class.java))
-            finish()
-        } else {
-            val f = store.pinFailures + 1
-            store.pinFailures = f
-            if (f >= 5) {
-                store.pinFailures = 0
-                store.pinLockedUntil = now + 60_000
+        val pin = graph.supportPin()
+        if (pin == null) {
+            msg.text = "Support access is not available."
+            return
+        }
+        val entered = input.text.toString()
+        input.text.clear()
+        unlock.isEnabled = false
+        // PBKDF2 with >= 100000 iterations: keep it off the UI thread.
+        Thread {
+            val ok = pin.verify(entered)
+            runOnUiThread {
+                unlock.isEnabled = true
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (ok) {
+                    lockout.recordSuccess()
+                    SupportSession.start(this)
+                    startActivity(Intent(this, SupportActivity::class.java))
+                    finish()
+                } else {
+                    lockout.recordFailure()
+                    val wait = lockout.remainingMs()
+                    msg.text = if (wait > 0) "Wrong PIN. Locked for ${formatWait(wait)}." else "Wrong PIN."
+                }
             }
-            msg.text = if (hash == null) "No support PIN is set." else "Wrong PIN."
-            input.text.clear()
+        }.start()
+    }
+
+    private fun formatWait(ms: Long): String {
+        val s = (ms + 999) / 1000
+        return when {
+            s >= 3600 -> "${(s + 3599) / 3600} h"
+            s >= 60 -> "${(s + 59) / 60} min"
+            else -> "$s s"
         }
     }
 }
@@ -132,6 +162,13 @@ class SupportActivity : AppCompatActivity() {
             text = "Wi-Fi settings"
             setOnClickListener { runCatching { startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) } }
         })
+        if (graph.store.revoked) {
+            // Only the support screen shows this. The kiosk keeps running under the last applied policy.
+            col.addView(Button(this).apply {
+                text = "Re-enroll this device"
+                setOnClickListener { startActivity(Intent(this@SupportActivity, company.moonlit.agent.setup.EnrollActivity::class.java)) }
+            })
+        }
         col.addView(Button(this).apply {
             text = "Sync now"
             setOnClickListener { AgentService.requestSync(this@SupportActivity) }
@@ -159,6 +196,7 @@ class SupportActivity : AppCompatActivity() {
         val s = graph.store
         val last = if (s.lastHeartbeatAt == 0L) "never" else DateFormat.getTimeInstance().format(Date(s.lastHeartbeatAt))
         return buildString {
+            if (s.revoked) appendLine("Needs re-enrollment: the server no longer recognizes this agent.\nThe kiosk keeps running with the last policy.\n")
             appendLine("Asset tag: ${s.assetTag ?: "unknown"}")
             appendLine("Agent ${BuildConfig.VERSION_NAME}")
             appendLine("Last sync: $last")

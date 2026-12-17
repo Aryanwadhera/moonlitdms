@@ -1,28 +1,109 @@
 package company.moonlit.agent.kiosk
 
+import company.moonlit.agent.util.KvStore
+import org.json.JSONObject
 import java.security.MessageDigest
+import java.util.Base64
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 /**
- * Support-PIN verification. The policy carries `adminUnlockPinHash`. Accepted formats:
- *  - `sha256:<64 hex>`            sha256(pin)
- *  - `sha256:<salt>:<64 hex>`     sha256(salt + pin)
- *  - bare 64 hex chars            sha256(pin)
- * Anything else (including argon2 hashes, which this app does not implement) fails closed.
+ * Support PIN verifier delivered by `GET /agent/v1/policy` as `supportPin`:
+ * `{ alg: "pbkdf2-sha256", iterations, salt: b64url, hash: b64url(32 bytes) }`.
+ * Unknown algorithms, weak iteration counts and malformed fields are refused (the support exit then stays disabled).
  */
-object PinVerifier {
-    fun verify(pin: String, stored: String?): Boolean {
-        if (stored.isNullOrBlank() || pin.isEmpty()) return false
-        val parts = stored.trim().split(":")
-        val (salt, hex) = when {
-            parts.size == 3 && parts[0].equals("sha256", true) -> parts[1] to parts[2]
-            parts.size == 2 && parts[0].equals("sha256", true) -> "" to parts[1]
-            parts.size == 1 && parts[0].length == 64 -> "" to parts[0]
-            else -> return false
+class SupportPin private constructor(val iterations: Int, private val salt: ByteArray, private val hash: ByteArray) {
+
+    /** Constant-time comparison of PBKDF2-HMAC-SHA256(pin) with the stored hash. */
+    fun verify(pin: String): Boolean {
+        if (pin.isEmpty() || pin.length > MAX_PIN_LENGTH) return false
+        val derived = pbkdf2Sha256(pin.toByteArray(Charsets.UTF_8), salt, iterations)
+        return MessageDigest.isEqual(derived, hash)
+    }
+
+    companion object {
+        const val ALG = "pbkdf2-sha256"
+        const val MIN_ITERATIONS = 100_000
+        const val MAX_ITERATIONS = 10_000_000
+        const val MAX_PIN_LENGTH = 64
+
+        fun parse(json: String?): SupportPin? =
+            if (json.isNullOrBlank()) null else runCatching { parse(JSONObject(json)) }.getOrNull()
+
+        fun parse(o: JSONObject?): SupportPin? {
+            if (o == null) return null
+            if (o.optString("alg") != ALG) return null
+            val iterations = o.optInt("iterations", 0)
+            if (iterations < MIN_ITERATIONS || iterations > MAX_ITERATIONS) return null
+            val salt = b64(o.optString("salt")) ?: return null
+            val hash = b64(o.optString("hash")) ?: return null
+            if (salt.isEmpty() || hash.size != 32) return null
+            return SupportPin(iterations, salt, hash)
         }
-        if (hex.length != 64 || !hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) return false
-        val digest = MessageDigest.getInstance("SHA-256").digest((salt + pin).toByteArray(Charsets.UTF_8))
-        val actual = digest.joinToString("") { "%02x".format(it) }
-        return MessageDigest.isEqual(actual.toByteArray(), hex.lowercase().toByteArray())
+
+        private fun b64(s: String): ByteArray? =
+            if (s.isEmpty()) null else runCatching { Base64.getUrlDecoder().decode(s) }.getOrNull()
+
+        /** PBKDF2 (RFC 8018) with HMAC-SHA-256, single 32-byte block. */
+        fun pbkdf2Sha256(password: ByteArray, salt: ByteArray, iterations: Int): ByteArray {
+            val mac = Mac.getInstance("HmacSHA256")
+            require(password.isNotEmpty() && iterations >= 1)
+            mac.init(SecretKeySpec(password, "HmacSHA256"))
+            mac.update(salt)
+            mac.update(byteArrayOf(0, 0, 0, 1))
+            var u = mac.doFinal()
+            val t = u.copyOf()
+            for (i in 1 until iterations) {
+                u = mac.doFinal(u)
+                for (j in t.indices) t[j] = (t[j].toInt() xor u[j].toInt()).toByte()
+            }
+            return t
+        }
+    }
+}
+
+/**
+ * Persistent escalating lockout for support-PIN attempts. Survives reboots because it lives in [KvStore].
+ * After [FREE_ATTEMPTS] failures the wait is 1 minute, then it doubles on every further failure, capped at 24 hours.
+ */
+class PinLockout(private val kv: KvStore, private val nowMs: () -> Long = { System.currentTimeMillis() }) {
+    private var failures: Int
+        get() = kv.getString(KEY_FAILURES)?.toIntOrNull() ?: 0
+        set(v) = kv.putString(KEY_FAILURES, v.toString())
+    private var lockedUntil: Long
+        get() = kv.getString(KEY_UNTIL)?.toLongOrNull() ?: 0L
+        set(v) = kv.putString(KEY_UNTIL, v.toString())
+
+    /** Milliseconds until another attempt is allowed (0 when allowed now). */
+    fun remainingMs(): Long {
+        // Clamp so a clock moved backwards can never lock longer than the maximum wait.
+        return (lockedUntil - nowMs()).coerceIn(0L, MAX_WAIT_MS)
+    }
+
+    fun recordFailure() {
+        val n = failures + 1
+        failures = minOf(n, 1000)
+        if (n >= FREE_ATTEMPTS) lockedUntil = nowMs() + waitForFailure(n)
+    }
+
+    fun recordSuccess() {
+        failures = 0
+        lockedUntil = 0L
+    }
+
+    companion object {
+        const val FREE_ATTEMPTS = 5
+        const val BASE_WAIT_MS = 60_000L
+        const val MAX_WAIT_MS = 24 * 3_600_000L
+        const val KEY_FAILURES = "pinFailures"
+        const val KEY_UNTIL = "pinLockedUntil"
+
+        /** Wait after the n-th consecutive failure (n >= FREE_ATTEMPTS). */
+        fun waitForFailure(n: Int): Long {
+            if (n < FREE_ATTEMPTS) return 0
+            val shift = minOf(n - FREE_ATTEMPTS, 20)
+            return minOf(MAX_WAIT_MS, BASE_WAIT_MS shl shift)
+        }
     }
 }
 

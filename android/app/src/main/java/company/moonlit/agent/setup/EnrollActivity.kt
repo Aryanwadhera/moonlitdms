@@ -10,14 +10,17 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import company.moonlit.agent.BuildConfig
 import company.moonlit.agent.graph
+import company.moonlit.agent.kiosk.SupportSession
 import company.moonlit.agent.kiosk.column
 import company.moonlit.agent.kiosk.label
 import company.moonlit.agent.sync.AgentService
 import kotlinx.coroutines.launch
 
 /**
- * ADB-fallback enrollment: after `dpm set-device-owner`, open the agent and scan the same enrollment QR.
- * Reads dmsUrl and enrollToken from the provisioning JSON (or the bare admin extras), then registers.
+ * ADB-fallback enrollment: after `dpm set-device-owner`, open the agent (HOME screen, "Enroll this device") and scan
+ * the same enrollment QR. Reads dmsUrl and enrollToken from the provisioning JSON (or the bare admin extras), then
+ * registers. NOT exported: it is reached only from [company.moonlit.agent.kiosk.HomeActivity] and the support screen.
+ * It refuses any device that already has an agentDeviceId, except a revoked one with an active support session.
  */
 class EnrollActivity : AppCompatActivity() {
     private lateinit var status: TextView
@@ -34,6 +37,14 @@ class EnrollActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (!canEnroll()) {
+            // Registered devices are never re-enrolled from here (hijack protection). See EnrollGate.
+            val col = column()
+            col.addView(label("Moonlit Agent", 28f))
+            col.addView(label(initialStatus()))
+            setContentView(col)
+            return
+        }
         val col = column()
         col.addView(label("Moonlit Agent", 28f))
         status = label(initialStatus())
@@ -46,11 +57,17 @@ class EnrollActivity : AppCompatActivity() {
         setContentView(col)
     }
 
+    private fun canEnroll(): Boolean {
+        val s = graph.store
+        return EnrollGate.allowed(s.isRegistered, s.revoked, SupportSession.isActive(this), viaProvisioning = false)
+    }
+
     private fun initialStatus(): String {
         val s = graph.store
         return when {
-            s.unmanaged -> "This device is not managed."
-            s.isEnrolled -> "Enrolled. Asset tag: ${s.assetTag ?: "unknown"}"
+            !canEnroll() && s.revoked -> "Needs re-enrollment.\nOpen the support screen with the support PIN, then choose Re-enroll."
+            !canEnroll() -> "Enrolled. Asset tag: ${s.assetTag ?: "unknown"}\nThis device is already registered and cannot be enrolled again here."
+            s.isRegistered -> "Needs re-enrollment. Scan the new enrollment QR from MyMoonlit."
             !graph.dpm.isOwner && !BuildConfig.DEBUG ->
                 "Not device owner. On a freshly reset tablet run:\nadb shell dpm set-device-owner company.moonlit.agent/.admin.MoonlitAdminReceiver"
             else -> "Scan the enrollment QR from MyMoonlit."
@@ -65,9 +82,13 @@ class EnrollActivity : AppCompatActivity() {
     }
 
     private fun handleScan(text: String) {
+        if (!canEnroll()) {
+            status.text = "This device is already registered; enrollment refused."
+            return
+        }
         val extras = ProvisioningParser.parse(text, allowInsecure = BuildConfig.DEBUG)
         if (extras == null) {
-            status.text = "That QR is not a Moonlit enrollment code."
+            status.text = "That QR is not a Moonlit enrollment code for an allowed server."
             return
         }
         if (!graph.dpm.isOwner && !BuildConfig.DEBUG) {

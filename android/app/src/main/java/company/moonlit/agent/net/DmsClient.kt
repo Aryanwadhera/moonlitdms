@@ -1,5 +1,6 @@
 package company.moonlit.agent.net
 
+import company.moonlit.agent.commands.AckResult
 import company.moonlit.agent.commands.Acker
 import company.moonlit.agent.commands.Command
 import company.moonlit.agent.identity.AgentAuth
@@ -20,10 +21,21 @@ import java.util.concurrent.TimeUnit
 
 open class DmsException(val httpCode: Int, message: String) : IOException(message)
 
-/** 401 from an authenticated call: the agent was revoked or released. */
-class UnauthorizedException(message: String) : DmsException(401, message)
+/**
+ * 401 from an authenticated call. Only `error.code == "AGENT_REVOKED"` means the server revoked, released or retired
+ * this agent; every other 401 (UNAUTHENTICATED, clock skew, a middlebox) is transient.
+ */
+class UnauthorizedException(message: String, val code: String? = null) : DmsException(401, message) {
+    val revoked: Boolean get() = code == AGENT_REVOKED
+
+    companion object {
+        const val AGENT_REVOKED = "AGENT_REVOKED"
+    }
+}
 
 data class RegisterResult(val agentDeviceId: String, val deviceId: String?, val assetTag: String?, val pollSeconds: Int, val heartbeatSeconds: Int)
+/** `GET /agent/v1/policy`: the policy plus the support PIN verifier (absent means the support exit is disabled). */
+data class PolicyFetch(val version: Long, val policy: JSONObject, val supportPin: JSONObject?)
 data class HeartbeatResult(val policyVersion: Long?, val commands: List<Command>)
 data class AppRelease(val url: String, val sha256: String, val versionCode: Long, val packageName: String, val signingCertSha256: String)
 
@@ -68,22 +80,21 @@ class DmsClient(
     suspend fun commands(): List<Command> =
         Command.parseList(signedGet("/agent/v1/commands").optJSONArray("commands"))
 
-    override suspend fun ack(id: String, status: String, result: JSONObject?, error: String?): Boolean = try {
+    override suspend fun ack(id: String, status: String, result: JSONObject?, error: String?): AckResult = try {
         val b = JSONObject().put("id", id).put("status", status)
         if (result != null) b.put("result", result)
         if (error != null) b.put("error", error.take(500))
-        signedPost("/agent/v1/commands/ack", b)
-        true
+        val json = signedPost("/agent/v1/commands/ack", b)
+        AckResult(true, json.optString("status").ifEmpty { null })
     } catch (e: UnauthorizedException) {
         throw e
     } catch (e: IOException) {
-        false
+        AckResult(false, null)
     }
 
-    /** Returns (version, policy). */
-    suspend fun policy(): Pair<Long, JSONObject> {
+    suspend fun policy(): PolicyFetch {
         val json = signedGet("/agent/v1/policy")
-        return json.optLong("version", 0) to (json.optJSONObject("policy") ?: JSONObject())
+        return PolicyFetch(json.optLong("version", 0), json.optJSONObject("policy") ?: JSONObject(), json.optJSONObject("supportPin"))
     }
 
     suspend fun appRelease(appId: String, versionCode: Long): AppRelease {
@@ -130,20 +141,21 @@ class DmsClient(
         }
         val before = auth.offsetMs
         try {
-            return call(build(), authenticated = true)
+            return call(build(), authenticated = true).also { store.revoked = false }
         } catch (e: UnauthorizedException) {
-            // A 401 caused by a badly wrong tablet clock is recoverable: if this exchange taught us a
-            // different clock offset, retry once with the corrected time before declaring "not managed".
-            if (kotlin.math.abs(auth.offsetMs - before) > 30_000) {
-                persistOffset()
+            // A 401 caused by a badly wrong tablet clock is recoverable: the response already taught us the
+            // server's clock, so retry once with the corrected time. Whatever happens, a 401 never changes
+            // enforcement: callers back off (transient) or park the heartbeat (AGENT_REVOKED).
+            persistOffset()
+            if (!e.revoked && kotlin.math.abs(auth.offsetMs - before) > 30_000) {
                 try {
-                    return call(build(), authenticated = true)
+                    return call(build(), authenticated = true).also { store.revoked = false }
                 } catch (e2: UnauthorizedException) {
-                    store.unmanaged = true
+                    if (e2.revoked) store.revoked = true
                     throw e2
                 }
             }
-            store.unmanaged = true
+            if (e.revoked) store.revoked = true
             throw e
         }
     }
@@ -164,7 +176,7 @@ class DmsClient(
                     if (authenticated && resp.isSuccessful) persistOffset()
                 }
             }
-            if (resp.code == 401) throw UnauthorizedException(errorMessage(parsed) ?: "unauthorized")
+            if (resp.code == 401) throw UnauthorizedException(errorMessage(parsed) ?: "unauthorized", errorCode(parsed))
             if (!resp.isSuccessful) throw DmsException(resp.code, errorMessage(parsed) ?: "HTTP ${resp.code}")
             root ?: JSONObject()
         }
@@ -175,6 +187,8 @@ class DmsClient(
         if (o.has("ok") && o.optJSONObject("data") != null) o.getJSONObject("data").also {
             if (!it.has("serverTime") && o.has("serverTime")) it.put("serverTime", o.get("serverTime"))
         } else o
+
+    private fun errorCode(o: JSONObject?): String? = o?.optJSONObject("error")?.optString("code")?.ifEmpty { null }
 
     private fun errorMessage(o: JSONObject?): String? =
         o?.optJSONObject("error")?.optString("message")?.ifEmpty { null } ?: o?.optString("error")?.ifEmpty { null }

@@ -35,9 +35,25 @@ interface CommandExecutor {
     suspend fun execute(cmd: Command): Outcome
 }
 
-/** Sends an ack; returns true when the server accepted it. */
+/**
+ * Server reply to an ack. [accepted] is false when the ack could not be delivered. [status] is the command's
+ * server-side status echoed in the response (absent from older servers).
+ */
+data class AckResult(val accepted: Boolean, val status: String?) {
+    /** The server cancelled or expired the command: it must not be executed. */
+    val aborted: Boolean get() = status == "cancelled" || status == "expired"
+
+    /** The server confirms the command is still live (running/approved/pending). Required before `wipe`. */
+    val confirmsRunning: Boolean get() = accepted && status in LIVE_STATUSES
+
+    companion object {
+        val LIVE_STATUSES = setOf("running", "approved", "pending")
+    }
+}
+
+/** Sends an ack and returns the server's reply. */
 fun interface Acker {
-    suspend fun ack(id: String, status: String, result: JSONObject?, error: String?): Boolean
+    suspend fun ack(id: String, status: String, result: JSONObject?, error: String?): AckResult
 }
 
 /**
@@ -90,6 +106,8 @@ class CommandProcessor(
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     /** Commands that, if found `running` after a restart, have in fact taken effect. */
     private val completedByRestart: Set<String> = setOf("reboot", "wipe", "release"),
+    /** Commands that must get a `running` ack whose server status is still live before they execute. */
+    private val requireConfirmedRunning: Set<String> = setOf("wipe"),
 ) {
     suspend fun process(cmd: Command) {
         val prior = log.get(cmd.id)
@@ -98,7 +116,7 @@ class CommandProcessor(
                 "done", "failed" -> {
                     // Never run twice. Re-deliver a missed final ack, nothing more.
                     if (!prior.acked) {
-                        val ok = acker.ack(cmd.id, prior.status, prior.result?.let { JSONObject(it) }, prior.error)
+                        val ok = acker.ack(cmd.id, prior.status, prior.result?.let { JSONObject(it) }, prior.error).accepted
                         if (ok) log.put(prior.copy(acked = true))
                     }
                     return
@@ -109,7 +127,7 @@ class CommandProcessor(
                     val err = if (finalStatus == "failed") "interrupted" else null
                     val e = prior.copy(status = finalStatus, error = err, acked = false)
                     log.put(e)
-                    if (acker.ack(cmd.id, finalStatus, null, err)) log.put(e.copy(acked = true))
+                    if (acker.ack(cmd.id, finalStatus, null, err).accepted) log.put(e.copy(acked = true))
                     return
                 }
                 // "received": acked but not started yet: fall through and start it.
@@ -123,11 +141,22 @@ class CommandProcessor(
 
         if (prior == null) {
             log.put(ExecutedLog.Entry(cmd.id, "received", null, null, false))
-            acker.ack(cmd.id, "received", null, null)
+            if (acker.ack(cmd.id, "received", null, null).aborted) {
+                abort(cmd)
+                return
+            }
         }
         // Persist `running` BEFORE telling the server and before executing, so a crash mid-run cannot repeat it.
         log.put(ExecutedLog.Entry(cmd.id, "running", null, null, false))
-        acker.ack(cmd.id, "running", null, null)
+        val running = acker.ack(cmd.id, "running", null, null)
+        if (running.aborted) {
+            abort(cmd)
+            return
+        }
+        if (cmd.type in requireConfirmedRunning && !running.confirmsRunning) {
+            finish(cmd, Outcome.failed("server did not confirm running; not executing"))
+            return
+        }
 
         val outcome = try {
             executor.execute(cmd)
@@ -142,6 +171,11 @@ class CommandProcessor(
         val status = if (o.ok) "done" else "failed"
         val entry = ExecutedLog.Entry(cmd.id, status, o.result?.toString(), o.error, false)
         log.put(entry)
-        if (acker.ack(cmd.id, status, o.result, o.error)) log.put(entry.copy(acked = true))
+        if (acker.ack(cmd.id, status, o.result, o.error).accepted) log.put(entry.copy(acked = true))
+    }
+
+    /** The server cancelled or expired this command: record it as terminal without executing or acking again. */
+    private fun abort(cmd: Command) {
+        log.put(ExecutedLog.Entry(cmd.id, "failed", null, "cancelled by server", true))
     }
 }

@@ -46,11 +46,23 @@ cd android
 Release (founder step, see "Release signing"):
 
 ```sh
-cd android && ./gradlew :app:assembleRelease
+cd android && ./gradlew :app:assembleRelease -PmoonlitDmsHosts=nautical-seahorse-233.convex.site
 # APK: app/build/outputs/apk/release/app-release.apk
 ```
 
 Without signing material `assembleRelease` produces an **unsigned** APK that cannot be installed or provisioned.
+
+### `moonlitDmsHosts` (server host allowlist)
+
+The agent only ever enrolls with, and talks to, moonlitdms hosts listed at build time in `BuildConfig.DMS_HOSTS`. The
+Gradle property `moonlitDmsHosts` is a comma-separated list of bare host names (no scheme, port or path):
+
+- **Debug** builds default to `nautical-seahorse-233.convex.site`. Override with `-PmoonlitDmsHosts=10.0.2.2` etc. for a dev server.
+- **Release** builds **fail** (`checkMoonlitDmsHosts`) unless the property is set. There is no silent default for release.
+
+A `dmsUrl` whose host is not on the list is rejected everywhere it can arrive: the QR scan, the system-delivered
+provisioning extras, and `Enroller` itself. It must also be `https` (debug builds may allow `http`), with no credentials,
+path, query or fragment. A tablet with a stolen or tampered QR therefore cannot be pointed at an attacker's server.
 
 ## Release signing (founder step)
 
@@ -114,9 +126,52 @@ adb install android/app/build/outputs/apk/debug/app-debug.apk
 adb shell dpm set-device-owner company.moonlit.agent/.admin.MoonlitAdminReceiver
 ```
 
-Then open **Moonlit Agent**, tap **Scan enrollment QR**, scan the same QR from MyMoonlit. The app reads `dmsUrl` and
-`enrollToken` from the provisioning JSON (or the bare admin extras), registers, and shows the asset tag. Release builds
-refuse to enroll when the app is not device owner; debug builds allow it (and plain `http://` URLs) for development.
+Then press Home (or `adb shell am start -a android.intent.action.MAIN -c android.intent.category.HOME`), tap **Enroll this
+device**, then **Scan enrollment QR**, and scan the same QR from MyMoonlit. The app reads `dmsUrl` and `enrollToken` from
+the provisioning JSON (or the bare admin extras), registers, and shows the asset tag. Release builds refuse to enroll
+when the app is not device owner; debug builds allow it (and plain `http://` URLs) for development.
+
+`EnrollActivity` is **not exported** and has no launcher entry. The ADB fallback does not need one: the exported HOME
+activity (`HomeActivity`) offers "Enroll this device" on an unregistered device-owner tablet, so no other app can start it.
+
+## Re-enrollment, revoked agents and the `reenroll` flow
+
+An agent is **never** left unmanaged by a 401:
+
+- **Transient 401** (`UNAUTHENTICATED`, clock skew, a middlebox): the client resyncs its clock offset from `serverTime`,
+  then retries with exponential backoff (15 s doubling, capped at 30 minutes) forever. The kiosk keeps running with the last applied policy.
+- **`401 AGENT_REVOKED`** (the agent was revoked, released or retired server-side): the agent keeps enforcing the
+  **last applied policy and the kiosk** (restrictions and lock task are never dropped), stops polling commands, retries the
+  heartbeat every 6 hours, and shows **"Needs re-enrollment"** in the support screen only. The only ways out of
+  management are the `release` command or a factory reset. The boot receiver and service always start.
+
+A device that already stores an `agentDeviceId` (even a revoked one) **refuses enrollment**; scanning a QR on it does
+nothing. After an approved server-side `reenroll` there are exactly two ways back:
+
+1. **Provisioning extras**: factory reset and provision again (the normal path), or
+2. only when the stored agent got `AGENT_REVOKED`: open the support screen (corner gesture + support PIN), tap
+   **Re-enroll this device**, and scan the new QR. This works only inside the 5-minute support session.
+
+## Support PIN
+
+The corner gesture (7 taps, bottom right) only does anything when the server has sent a support PIN. `GET
+/agent/v1/policy` returns `supportPin = { alg: "pbkdf2-sha256", iterations, salt: b64url, hash: b64url(32 bytes) }` next to the
+policy. The agent derives PBKDF2-HMAC-SHA256 from the typed PIN (UTF-8) and compares in constant time. It **refuses** any other `alg` and any
+`iterations` below 100000 (such a verifier counts as "no PIN"). With no (valid) `supportPin`, the support exit is disabled.
+`reset_unlock_pin` just triggers a policy refetch; the new PIN arrives as the new `supportPin`.
+
+Lockout (persisted, survives reboots): the first 4 wrong PINs are free; the 5th locks for 1 minute, and every further
+wrong PIN doubles the wait (2 min, 4 min, ...) up to 24 hours. A correct PIN resets the counter.
+
+## Commands
+
+- `clear_app_data` and `uninstall_app` take `{ "packageName": "<pkg>" }`. The agent refuses its own package, and
+  `uninstall_app` also refuses system packages.
+- After sending `received` and `running`, the agent reads the `status` in the ack response and aborts without executing if it is
+  `cancelled` or `expired`. `wipe` is stricter: it needs a `running` ack response whose status is `running`, `approved`
+  or `pending` before it calls `wipeData` (a missing status, an unreachable server or anything else means no wipe).
+- The kiosk fallback WebView (`fallbackUrl`, https only) blocks navigation to any other host, has file and content access
+  disabled, no JavaScript interface, and remote debugging only in debug builds.
 
 ## Testing on one spare tablet
 
@@ -155,7 +210,9 @@ decision.
   (lock task active, no agent screen visible, kiosk launched by the agent).
 - `show_message` and lost mode start activities from a service; Android's background-activity-start rules may block this
   on some versions.
-- Support PIN hashes: `sha256:<hex>`, `sha256:<salt>:<hex>` or bare 64-hex are accepted. Argon2 (mentioned in the spec) is
-  not implemented, and such a hash fails closed (no PIN works).
+- Support PIN: PBKDF2-HMAC-SHA256 verifier from `supportPin` only (see above); the old `adminUnlockPinHash` policy field
+  is gone. PBKDF2 at 100000+ iterations runs on a background thread; its latency on a real tablet is unmeasured.
+- The `AGENT_REVOKED` re-enrollment path through the support screen, and re-provisioning extras arriving on an already
+  registered device, are covered by JVM tests of the gate logic only.
 - Location in the background depends on the location permissions being granted by device-owner policy and on location
   being enabled on the device.
