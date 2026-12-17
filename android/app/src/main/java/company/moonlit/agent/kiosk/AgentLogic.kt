@@ -270,8 +270,11 @@ object HomeRouter {
     ): HomeRoute = when {
         lost -> HomeRoute.LOST
         !enrolled -> HomeRoute.NOT_ENROLLED
-        !kioskInstalled -> HomeRoute.SETUP
+        // Unlocked mode wins over Setup: with no kiosk app installed yet, an "Exit kiosk" or remote support_session must
+        // show the unlocked grid and never be bounced back to the Setup screen (which re-enters lock task).
         supportActive -> HomeRoute.SUPPORT
+        // Without the kiosk app, the Device panel is reachable from the Setup screen's "Device info" button.
+        !kioskInstalled -> if (panelOpen) HomeRoute.PANEL else HomeRoute.SETUP
         forceRelaunch -> HomeRoute.LAUNCH_KIOSK
         panelOpen -> HomeRoute.PANEL
         kioskLaunchedAt > 0 && nowMs - kioskLaunchedAt > PANEL_AFTER_MS -> HomeRoute.PANEL
@@ -305,6 +308,7 @@ object SetupErrors {
     fun code(t: Throwable): String {
         val m = (t.message ?: "").lowercase()
         return when {
+            t is company.moonlit.agent.commands.InstallFailure -> t.code
             "sha256" in m -> "SHA256_MISMATCH"
             "signing cert" in m -> "CERT_MISMATCH"
             "package name mismatch" in m -> "PACKAGE_MISMATCH"

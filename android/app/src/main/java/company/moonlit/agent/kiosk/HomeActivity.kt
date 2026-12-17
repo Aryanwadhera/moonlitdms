@@ -68,7 +68,12 @@ class HomeActivity : AppCompatActivity() {
         enrollButton = Brand.button(this, "Enroll this device") { startActivity(Intent(this, EnrollActivity::class.java)) }
         statusPage.addView(enrollButton, LinearLayout.LayoutParams(Brand.dp(this, 260), Brand.dp(this, 56)).apply { topMargin = Brand.dp(this@HomeActivity, 24) })
 
-        setup = SetupView(this) { KioskSetup.wake.trySend(Unit) }
+        setup = SetupView(
+            this,
+            onRetry = { KioskSetup.wake.trySend(Unit) },
+            onExitKiosk = { if (HomeRouter.exitNeedsCode(graph.supportCodes().isNotEmpty())) openPin() else setup.say(HomeRouter.NO_CODE_MESSAGE) },
+            onDeviceInfo = { panelOpen = true; route() },
+        )
         panel = PanelView(this, onBack = { backToKiosk() }, onSync = { syncNow() }, onStaffExit = { staffExit() })
         support = SupportView(
             this,
@@ -234,7 +239,8 @@ class HomeActivity : AppCompatActivity() {
             HomeRoute.SETUP -> {
                 show(setup.view)
                 setup.render(now)
-                if (g.dpm.dpm.isLockTaskPermitted(packageName)) runCatching { startLockTask() }
+                // Only while locked: an unlocked session routes to SUPPORT before this, so lock task is never re-entered then.
+                if (!SupportSession.isActive(this) && g.dpm.dpm.isLockTaskPermitted(packageName)) runCatching { startLockTask() }
                 handler.postDelayed(routeRunnable, 1_000)
             }
             HomeRoute.SUPPORT -> {
@@ -257,6 +263,7 @@ class HomeActivity : AppCompatActivity() {
                     lastTouchAt = now
                     panel.say("")
                 }
+                panel.setBackLabel(if (installed) "Back to Passport OS" else "Back")
                 show(panel.view)
                 if (now - lastTouchAt >= HomeRouter.PANEL_IDLE_MS) {
                     backToKiosk()

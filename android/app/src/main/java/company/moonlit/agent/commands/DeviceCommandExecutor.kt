@@ -149,7 +149,7 @@ class DeviceCommandExecutor(
 
     private suspend fun installAppWithNotice(cmd: Command): Outcome {
         val name = Notices.appName(cmd.params)
-        val o = installApp(cmd.params)
+        val o = installApp(cmd.id, cmd.params)
         // "Installing <app>..." was showing; replace it with the result.
         NoticeController.show(ctx, if (o.ok) Notices.installDone(name, cmd.requestedByName) else Notices.installFailed(name))
         return o
@@ -162,13 +162,19 @@ class DeviceCommandExecutor(
         return Outcome.done(JSONObject().put("minutes", minutes).put("until", g.store.supportUntil))
     }
 
-    private suspend fun installApp(p: JSONObject): Outcome {
+    private suspend fun installApp(commandId: String, p: JSONObject): Outcome {
         val appId = p.optString("appId")
         val versionCode = p.optLong("versionCode", 0)
         if (appId.isEmpty() || versionCode <= 0) return Outcome.failed("appId and versionCode required")
         // The server only resolves catalog entries; anything else comes back 404 and is refused here.
         val release = g.client.appRelease(appId, versionCode)
+        // Updating the agent itself replaces this process, so remember the command to ack on the next start.
+        if (release.packageName == ctx.packageName) {
+            g.store.pendingSelfUpdate = JSONObject().put("commandId", commandId).put("versionCode", release.versionCode).toString()
+        }
         val r = installer.install(release)
+        // Still running: the update did not replace us, so this command is acked normally below.
+        if (release.packageName == ctx.packageName) g.store.pendingSelfUpdate = null
         return r.fold(
             onSuccess = {
                 g.store.catalogPackages = g.store.catalogPackages + release.packageName

@@ -17,6 +17,7 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import company.moonlit.agent.R
+import company.moonlit.agent.commands.rethrowIfScopeCancelled
 import company.moonlit.agent.graph
 import company.moonlit.agent.kiosk.CornerOverlay
 import company.moonlit.agent.kiosk.KioskSetup
@@ -114,6 +115,9 @@ class AgentService : Service() {
         }
 
         g.dpm.grantSelfPermissions()
+        // No install can be in flight in a fresh process: drop any install UI packages left on the lock-task allowlist.
+        g.applier.reconcileLockTask(g.policy())
+        engine.ackPendingSelfUpdate()
         scope.launch { engine.commandWorker() }
         scope.launch { housekeeping() }
         scope.launch { pollLoop(engine) }
@@ -189,9 +193,10 @@ class AgentService : Service() {
                 } else {
                     waitMs = backoff.next()
                 }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // Only a cancelled service scope ends this loop. A timeout (also a CancellationException) or any other
+                // failure is an ordinary failed attempt: show it on the Setup screen and keep retrying with backoff.
+                if (e is kotlinx.coroutines.CancellationException) e.rethrowIfScopeCancelled()
                 waitMs = backoff.next()
                 graph.store.recordError("kiosk.install_failed")
                 KioskSetup.status = SetupStatus.Failed(SetupErrors.code(e), System.currentTimeMillis() + waitMs)

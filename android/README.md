@@ -175,10 +175,31 @@ version differs from the installed one, the agent refetches the policy and insta
 verified catalog download (SHA-256 and signing-cert checks, then a silent PackageInstaller session), retrying with backoff
 (5 s doubling to 2 min). It never downgrades. A fresh install or update sends Home straight to the kiosk.
 
-While the app is missing the tablet shows the **Setup screen**: #111111, the Moonlit dot, "Setting up Passport OS...", live
-status (waiting for the catalog / downloading N% / installing / install failed with an error code and a **Retry now**
-button) and a compact device-info block. Error codes are short (`SHA256_MISMATCH`, `CERT_MISMATCH`, `NETWORK`, `HTTP_404`,
-`INSTALL_<status>` ...) and never include URLs or file contents.
+While the app is missing the tablet shows the **Setup screen**: #111111, the Moonlit dot, "Setting up your Moonlit Device",
+live status ("Waiting for Passport OS to be approved in MyMoonlit", "Downloading Passport OS... 42%", "Installing Passport
+OS...", "Needs confirmation on this tablet", "Install failed (code) - retrying in Ns" with a **Retry now** button), **Exit
+kiosk** and **Device info** buttons (the same support entry points as the Device panel) and a compact device-info block.
+Error codes are short (`SHA256_MISMATCH`, `CERT_MISMATCH`, `NETWORK`, `HTTP_404`, `INSTALL_<status>`, `install_timeout` ...)
+and never include URLs or file contents.
+
+### Install robustness (v1.2.1)
+
+- A 1.2.0 field bug: `withTimeout` in `AppInstaller` threw `TimeoutCancellationException` (a `CancellationException`), which
+  was rethrown as if the scope were cancelled, so the kiosk loop died silently on "Installing". Now a timeout (10 minutes)
+  abandons the session and fails with `install_timeout`; only a really cancelled scope is rethrown
+  (`rethrowIfScopeCancelled`), and the kiosk loop always retries with backoff.
+- `STATUS_PENDING_USER_ACTION` launches the system's confirmation intent (new task) for a person at the tablet and reports
+  `needs_user_action`; the install keeps waiting for the final status.
+- Likely root cause of the hang (unverified): Play Protect's verification UI blocked by lock task. During an install the
+  installed ones of `com.android.vending`, `com.google.android.gms`, `com.google.android.packageinstaller`,
+  `com.android.packageinstaller`, `com.android.permissioncontroller` are added to the lock-task allowlist (reference
+  counted), then the policy allowlist is restored in `finally`, and again on service start. `USER_ACTION_NOT_REQUIRED` stays.
+- Heartbeat telemetry `install { package, versionCode, state, pct?, code?, message?, at }` while pending and once after the
+  end (docs/AGENT.md section 5); `apps` now lists the kiosk and catalog packages with their installed versions.
+- Setup + unlocked: `HomeRouter` now checks the unlocked session before "kiosk not installed", so Exit kiosk and a remote
+  `support_session` show the unlocked grid and the Setup route does not re-enter lock task.
+- A self-update through `update_app` stores the command id before committing and acks it on the next start (`done` if the
+  installed versionCode reached the target, else `failed`).
 
 ## Action notices
 
@@ -275,6 +296,8 @@ decision.
 
 - Nothing has been run on a device. All Android-framework behavior below is written from the API docs only.
 - Provisioning flow (`GET_PROVISIONING_MODE`, `ADMIN_POLICY_COMPLIANCE`, admin extras delivery) on real Android 10 to 15.
+- Everything in "Install robustness (v1.2.1)": whether adding the Play Protect packages to the lock-task allowlist is what
+  unblocks the install, the confirmation intent while in lock task, and Exit kiosk from the Setup screen, are untested on hardware.
 - Silent PackageInstaller install, self-update, and uninstall; `release` self-uninstall will ask the user to confirm
   because the app is no longer device owner by then.
 - The 7-tap gesture over the kiosk relies on a transparent overlay window (`SYSTEM_ALERT_WINDOW`), which the agent tries to

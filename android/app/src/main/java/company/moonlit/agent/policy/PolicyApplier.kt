@@ -12,6 +12,25 @@ import company.moonlit.agent.kiosk.HomeActivity
 import company.moonlit.agent.kiosk.Relock
 import company.moonlit.agent.util.AgentStore
 
+/** Lock-task allowlist rules. Pure, unit-tested. */
+object LockTaskAllowlist {
+    /** System packages that may need to show UI during an install (Play Protect, package installer, permissions). */
+    val INSTALL_UI_PACKAGES = listOf(
+        "com.android.vending",
+        "com.google.android.gms",
+        "com.google.android.packageinstaller",
+        "com.android.packageinstaller",
+        "com.android.permissioncontroller",
+    )
+
+    /** The policy allowlist, plus (during an install) the install UI packages that are installed. No duplicates, stable order. */
+    fun build(base: List<String>, installWindowOpen: Boolean, isInstalled: (String) -> Boolean): List<String> {
+        val out = LinkedHashSet(base)
+        if (installWindowOpen) INSTALL_UI_PACKAGES.filter(isInstalled).forEach(out::add)
+        return out.toList()
+    }
+}
+
 /**
  * Applies a [Policy] through DevicePolicyManager (docs/AGENT.md section 7). Every setter is idempotent,
  * so calling [apply] repeatedly with the same policy is safe. Each step is isolated: one failing step
@@ -65,14 +84,42 @@ class PolicyApplier(private val ctx: Context, private val store: AgentStore) {
         return Report(errors)
     }
 
+    /** Number of installs in flight; while above zero the install UI packages are on the lock-task allowlist. */
+    @Volatile private var installWindows = 0
+
+    private fun isInstalled(pkg: String): Boolean =
+        runCatching { ctx.packageManager.getPackageInfo(pkg, 0) }.isSuccess
+
+    /** Opens the install window (reference counted). Never throws. */
+    @Synchronized
+    fun openInstallWindow(policy: Policy?) {
+        installWindows++
+        if (d.isOwner) runCatching { applyLockTask(policy) }
+    }
+
+    /** Closes one install window and restores the policy allowlist exactly once the last one is closed. Never throws. */
+    @Synchronized
+    fun closeInstallWindow(policy: Policy?) {
+        if (installWindows > 0) installWindows--
+        if (d.isOwner) runCatching { applyLockTask(policy) }
+    }
+
+    /** On service start: no install is in flight, so drop any leftover install packages and re-apply the policy allowlist. */
+    @Synchronized
+    fun reconcileLockTask(policy: Policy?) {
+        installWindows = 0
+        if (d.isOwner) runCatching { applyLockTask(policy) }
+    }
+
     fun applyLockTask(policy: Policy?) {
         // During a support session the allowlist is emptied, which ends lock task so staff can reach Settings.
         // Restrictions are untouched. Ending the session re-applies the real allowlist.
-        val pkgs = LinkedHashSet<String>()
+        val base = ArrayList<String>()
         if (!supportActive()) {
-            pkgs.add(ctx.packageName)
-            policy?.kiosk?.pkg?.let(pkgs::add)
+            base.add(ctx.packageName)
+            policy?.kiosk?.pkg?.let(base::add)
         }
+        val pkgs = LockTaskAllowlist.build(base, installWindows > 0 && !supportActive(), ::isInstalled)
         dpm.setLockTaskPackages(admin, pkgs.toTypedArray())
         // HOME lets the Home button reach the agent's Device panel. Notifications and global actions stay off.
         var features = DevicePolicyManager.LOCK_TASK_FEATURE_HOME

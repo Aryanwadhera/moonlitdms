@@ -18,6 +18,7 @@ import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 import company.moonlit.agent.BuildConfig
 import company.moonlit.agent.admin.Dpm
+import company.moonlit.agent.kiosk.KioskApp
 import company.moonlit.agent.kiosk.KioskMonitor
 import company.moonlit.agent.policy.Policy
 import company.moonlit.agent.util.AgentStore
@@ -55,7 +56,7 @@ class Collector(private val ctx: Context, private val store: AgentStore) {
         section("network") { t.put("network", network()) }
         section("sims") { sims()?.let { t.put("sims", it) } }
         section("kiosk") { t.put("kiosk", kioskMonitor.snapshot(policy?.kiosk?.pkg)) }
-        section("apps") { t.put("apps", apps()) }
+        section("apps") { t.put("apps", apps(policy)) }
         section("screen") { t.put("screenOn", (ctx.getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive) }
         if (includeLocation) {
             section("location") {
@@ -169,11 +170,11 @@ class Collector(private val ctx: Context, private val store: AgentStore) {
         return a
     }
 
-    /** Catalog apps only: those the policy requires or that this agent installed. */
-    private fun apps(): JSONArray {
+    /** The kiosk package plus every catalog package this agent resolved or installed, reported when installed. */
+    private fun apps(policy: Policy?): JSONArray {
         val a = JSONArray()
         val pm = ctx.packageManager
-        for (p in store.catalogPackages) {
+        for (p in AppsReport.packages(store.catalogPackages, policy?.kiosk?.pkg, KioskApp.parse(store.kioskAppJson)?.packageName)) {
             runCatching {
                 val pi = pm.getPackageInfo(p, 0)
                 a.put(JSONObject().put("package", p).put("versionName", pi.versionName ?: "").put("versionCode", pi.longVersionCode))
@@ -185,6 +186,12 @@ class Collector(private val ctx: Context, private val store: AgentStore) {
     companion object {
         val AGENT_VERSION: String = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
     }
+}
+
+/** Which packages the `apps` telemetry covers. Pure, unit-tested. */
+object AppsReport {
+    fun packages(catalog: Set<String>, kioskPolicyPkg: String?, kioskCatalogPkg: String?): List<String> =
+        (catalog + listOfNotNull(kioskPolicyPkg, kioskCatalogPkg)).filter { it.isNotBlank() }.distinct().sorted()
 }
 
 /** Hardware identity for registration. Needs device owner for serial/IMEI/MAC on modern Android. */

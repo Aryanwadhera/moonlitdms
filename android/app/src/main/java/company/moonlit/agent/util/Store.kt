@@ -163,6 +163,11 @@ class AgentStore(private val kv: KvStore) {
         get() = kv.getString("lastKioskForegroundAt")?.toLongOrNull() ?: 0L
         set(v) = kv.putString("lastKioskForegroundAt", v.toString())
 
+    /** `{commandId, versionCode}` of an `update_app` for the agent itself, acked after the process is replaced. */
+    var pendingSelfUpdate: String?
+        get() = kv.getString("pendingSelfUpdate")
+        set(v) = kv.putString("pendingSelfUpdate", v)
+
     /** Package names of catalog apps this agent resolved or installed (reported in telemetry). */
     var catalogPackages: Set<String>
         get() = jsonStrings(kv.getString("catalogPackages")).toSet()
