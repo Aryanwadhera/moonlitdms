@@ -26,6 +26,8 @@ Protected header: `{ "alg": "ES256", "kid": "<DMS_SIGNING_KID>", "typ": "JWT" }`
 | `name` | display name (for the audit log) |
 | `role` | `"staff_owner"` or `"staff_admin"` |
 | `iat` / `exp` | `exp - iat <= 60` seconds |
+| `via` | `"portal"` (optional; required for protective and destructive ops and for approvals) |
+| `soleAdmin` | boolean (optional; only `true` counts, see section 4) |
 | `jti` | random 128-bit, base64url; single use (moonlitdms stores it until `exp`) |
 | `bh` | base64url(SHA-256(raw request body bytes)) |
 
@@ -55,10 +57,12 @@ Response: always JSON, with `Cache-Control: no-store`.
 | Error code | HTTP |
 |---|---|
 | `UNAUTHENTICATED` | 401 |
+| `AGENT_REVOKED` | 401 (device endpoints `/agent/v1/*` only; `docs/AGENT.md` section 4) |
 | `FORBIDDEN` | 403 |
 | `BAD_REQUEST`, `VALIDATION` | 400 |
 | `NOT_FOUND` | 404 |
 | `CONFLICT` | 409 (duplicates: serial, asset tag, IMEI, ICCID, Passport id) |
+| `RATE_LIMITED` | 429 (`/api/v1/ext` only: 120 requests per minute per key, with `Retry-After`) |
 | `MDM_UNAVAILABLE` | 503 |
 | `INTERNAL` | 500 (no details) |
 
@@ -84,7 +88,7 @@ Conventions:
     - `mdm?: { lastSeenAt?, policyCompliant?, batteryPct? }` (Phase 2)
 - **`devices.get`**
   - args: `{ deviceId }`
-  - returns `DeviceDetail`: every device field, plus `location?`, `insurance: Insurance[]` (newest first, `policyNumberLast4` only), `claims: Claim[]`, `connections: Connection[]` (`iccidLast4` only), `files: FileMeta[]`, `mdm?: Snapshot`, and `passport?`.
+  - returns `DeviceDetail`: every device field, plus `location?`, `insurance: Insurance[]` (newest first, `policyNumberLast4` only), `claims: Claim[]`, `connections: Connection[]` (`iccidLast4` only), `files: FileMeta[]`, `mdm?: Snapshot`, and `passport?`. It also returns `awaitingReenrollUntil?` (epoch ms): set by an approved `reenroll`, it is the end of the 24-hour window in which a new agent may enroll for this device.
 - **`devices.create`**
   - args: device fields. **Required:** `name`, `type`, `serial`, `purpose`. Optional: `status` (default `in_stock`), `make`, `model`, `imei`, `imei2`, `wifiMac`, `ethernetMac`, `osName`, `locationId`, `assigneeSub`, `assigneeName`, `assigneeTeam`, `purposeNote`, the purchase and warranty fields, and `notes`.
   - Generates `assetTag` (`ML-0001`, …). Returns `{ deviceId, assetTag }`.
@@ -170,22 +174,74 @@ Ticket redemption, called by the browser:
   - `callbackUrl` must be on `MYMOONLIT_ORIGIN`.
 - **`mdm.connect.finish`**: args `{ enterpriseToken, reconnect? }`, returns `{ enterpriseName }`. Fails with `CONFLICT` if already connected, unless `reconnect` is `true`.
 - **`mdm.policies.list`** / **`mdm.policies.get`** (args `{ key }`).
-- **`mdm.policies.update`**: args `{ key, body, reason, confirm: { assetTagOrKey: string } }`. Audited, and bumps the version.
+- **`mdm.policies.update`**: args `{ key, body, reason, confirm: { assetTagOrKey: string } }` (`confirm.assetTagOrKey` is the policy key). It no longer patches anything directly: it is **portal only** and creates a destructive `policy_change` approval request (like `agent.policy.propose`) and returns `{ commandId, status: "awaiting_approval", approvalDeadline }`. A different admin approves it with `mdm.command.approve` (phrase = the policy key). Only on approval does moonlitdms patch the provider policy and bump the version (the command is `approved`, then `done`, or `failed` with the provider's error and no version change). Approval fails if the policy changed after the request. The pending list shows the policy key and the changed key names, never the body.
 - **`mdm.enroll.create`**
   - args: `{ deviceId, policyKey, durationMinutes? }`, where `durationMinutes` is at most 60.
   - returns `{ qrPayload: string, expiresAt }`. The payload is **not stored**: the UI renders it once and then discards it.
 - **`mdm.enroll.revoke`**: args `{ enrollmentId }`.
 - **`mdm.snapshot.get`**: args `{ deviceId }`.
 - **`mdm.unmatched.list`** / **`mdm.unmatched.resolve`**: args `{ id, deviceId | "ignore" }`.
-- **`mdm.command.request`**
-  - args: `{ deviceId, type, reason, params? }`
-  - returns `{ commandId, confirmDeadline, confirmPhrase }`. `confirmPhrase` is the asset tag, or `WIPE <assetTag>` for a wipe.
-- **`mdm.command.confirm`**
-  - args: `{ commandId, phrase }`
-  - The confirm must come from the **same `sub`** within 2 minutes, with a matching phrase. Only then is the command sent to the provider.
-- **`mdm.command.cancel`** / **`mdm.command.list`**: args `{ deviceId }`.
+- **Commands (every provider: `agent`, `amapi`, `fake`).** The tiers and the approval rule are in `docs/AGENT.md` section 2, and the server enforces them.
+  - **`mdm.command.request`**
+    - args: `{ deviceId, type, reason, params?, phrase? }`
+    - `safe`: queued at once and returns `{ commandId, status: "pending" }`.
+    - `standard` and `protective`: `phrase` must equal the asset tag. Returns `{ commandId, status: "pending" }`.
+    - `destructive`: `phrase` must equal `"<TYPE> <assetTag>"` (for example `WIPE ML-0007`). Returns `{ commandId, status: "awaiting_approval", approvalDeadline }`.
+  - **`mdm.command.approve`**
+    - args: `{ commandId, phrase, selfApproveReason? }`
+    - `phrase` = the asset tag. The approver must be a **different** admin or owner.
+    - Break-glass self-approval: only when the requester is `staff_owner`, the token carries `soleAdmin: true`, 15 minutes have passed since the request, and `selfApproveReason` is given.
+  - **`mdm.command.reject`**: args `{ commandId, reason }`.
+  - **`mdm.command.cancel`**: args `{ commandId }`, for the requester or any admin. Allowed while the command is `awaiting_approval`, `approved`, `pending` or `received`; once the device reports `running`, it returns CONFLICT. A cancelled `received` command never runs, because the agent's `running` ack gets `cancelled` back and aborts.
+  - **`mdm.command.list`**: args `{ deviceId?, status?, cursor? }`.
+  - **`mdm.approvals.pending`**: returns the destructive requests waiting for approval, with device, requester, reason and deadline.
+  - The old `mdm.command.confirm` is **removed**. Approval replaces it.
+  - **Precision (implementation).**
+    - `request` returns `{ commandId, status: "pending" }` or `{ commandId, status: "awaiting_approval", approvalDeadline }`. An API key never types a phrase for `standard`.
+    - `approve` returns `{ commandId, status: "approved" }` (an agent or provider will run it), or `"done"` for the server-completed `policy_change` (a proposal), `catalog_publish`, `reenroll` and `reset_unlock_pin`. An approved `mdm.policies.update` returns `"approved"` and becomes `done` (or `failed`) once the provider patch ran. A wrong phrase, wrong user or expired window does not consume the request.
+    - The approver's phrase is the asset tag for a device command, the policy key for `agent.policy.propose`, and the package name for a catalog publish.
+    - Statuses: `awaiting_approval`, `approved`, `pending`, `received`, `running`, `done`, `failed`, `expired`, `rejected`, `cancelled`. An unapproved request past its deadline reads as `expired` immediately. The rejection reason is returned as `rejectReason`.
+    - `mdm.command.list` returns `{ items, cursor? }` (50 per page, newest first; `status` filters within the page). `mdm.approvals.pending` returns `{ items }`, each with `device?`, `approvalDeadline` and `selfApprovableAt`.
+    - Commands also exist for `agent` devices only: `sync_now`, `refresh_telemetry`, `ring`, `show_message`, `locate`, `restart_kiosk_app`, `install_app`, `update_app`, `release`, `uninstall_app`, `reenroll` and `reset_unlock_pin` (both completed by the server on approval, never delivered to the agent; see below). `install_app` / `update_app` take `{ appId, versionCode? }` (the catalog app id; without `versionCode` the stable release is used). `amapi` and `fake` accept `lock`, `reboot`, `start_lost_mode`, `stop_lost_mode`, `clear_app_data`, `wipe` only.
+    - `clear_app_data` and `uninstall_app` take `params: { packageName: string }` (one package; `uninstall_app` refuses the agent's own package).
+    - **`reenroll`** (destructive, `agent` devices, phrase `REENROLL <assetTag>`, params none) is the only way to replace a live agent. On approval the server revokes the current agent (it then gets `AGENT_REVOKED`) and sets `awaitingReenrollUntil` on the device for 24 hours; a valid enroll token may bind a new agent during that window only. The command ends as `done` at once. A device whose window closed without a new agent can be given another `reenroll` request.
+    - **`reset_unlock_pin`** (destructive, `agent` devices, phrase `RESET_UNLOCK_PIN <assetTag>`): `params: { pin: { alg: "pbkdf2-sha256", iterations: 210000, salt, hash } }`, with `salt` 16 bytes and `hash` 32 bytes, both base64url without padding. **MyMoonlit computes it** (PBKDF2-SHA256, 210000 iterations); a plaintext PIN is never sent and anything else is `VALIDATION`. On approval the server stores it as that device's `supportPin`, bumps that device's policy version (so the agent refetches) and ends the command as `done`. The hash is dropped from the command; lists show `params: { pinSet: true }`.
+    - `wipe` params: `{ afterStatus: "retired" | "in_stock", storeClosedOrLost?, wipeExternal? }`.
+- **Agent enrollment and catalog** (provider `agent`):
+  - **`agent.enroll.create`**
+    - args: `{ deviceId?, purpose?, policyKey?, supportPin?, phrase? }` (`policyKey` defaults to `passport-kiosk-agent-v1`, `purpose` to `passport_kiosk`).
+    - **Tier `standard`, portal only** (`via: "portal"`, else `FORBIDDEN`): a token can bind a device. When `deviceId` is given, `phrase` must equal the asset tag (`VALIDATION` otherwise). A token for an asset that already has a live agent still cannot replace it (see `reenroll`).
+    - `supportPin` is the device's initial support PIN, `{ alg, iterations, salt, hash }` as for `reset_unlock_pin`. Without it the device's support exit is disabled.
+    - returns `{ enrollmentId, qrPayload, adbSteps, expiresAt }`. `qrPayload` is a JSON string (docs/AGENT.md section 3). Shown once and never stored; only a hash of the token is kept. `VALIDATION` when no stable agent release exists.
+  - **`agent.enroll.revoke`**: args `{ enrollmentId }`.
+  - **`agent.catalog.list`**: returns `{ items, pendingPackages }`. `items` are apps (an app row exists only once a version was activated), with their versions. `pendingPackages` are versions of packages that have no app yet, grouped by `packageName`.
+  - **`agent.catalog.createUpload`**
+    - args: `{ packageName, versionCode, versionName, sha256, signingCertSha256, isAgent? }`. `sha256` and `signingCertSha256` are accepted as 64 hex or 43 base64url characters and are stored as lowercase hex.
+    - returns `{ uploadId, uploadUrl, expiresAt, maxBytes }`. `uploadUrl` is a Convex storage upload URL (POST the raw APK; the response carries `storageId`). `finalize` rejects files over 100 MB.
+  - **`agent.catalog.finalize`**
+    - args: `{ uploadId, storageId }`
+    - The server re-hashes the stored blob. It rejects the APK on a SHA-256 mismatch, a file that is not a zip, or when the signing cert differs from that package's earlier versions (`CONFLICT`; the blob is deleted). The cert is the declared value: the APK is not parsed.
+    - Returns `{ versionId, appId?, status: "active" }`, or for a new package or an agent cert change `{ ..., status: "pending_approval", commandId, approvalDeadline }` (portal only; approve with the package name). New versions start on channel `test`. `appId` is absent while the package has no app row.
+    - **The `agentApps` row is created only on approval** (activation). An upload needs approval when the package has no ACTIVE version (so a second upload of a package that is still pending also waits) or when, for the agent, the declared cert differs from the active versions' cert. A normal package with a different cert is `CONFLICT`. Rejecting, cancelling or expiring the only pending version leaves no app row.
+  - **`agent.catalog.setRelease`**: args `{ appId?, packageName?, versionCode, channel: "stable" | "test" }` (one of `appId` / `packageName`). A version that is waiting for approval is `CONFLICT`; `install_app` / `update_app` only see active versions.
+  - Uploading, finalizing and releasing a **new version of an app that has an active version** is `standard`. **Adding a new package**, or changing the agent's own signing cert, is `destructive`, so it goes through approval.
+- **Policies** (agent):
+  - **`agent.policy.list`** / **`agent.policy.get`**: args `{ key }`.
+  - **`agent.policy.propose`**: args `{ key, body, reason }`. Creates a destructive `policy_change` request that waits for approval (portal only). Approving it bumps the version; every device on that policy sees the new `policyVersion` on its next heartbeat. Unknown top-level body fields are refused, and so is `adminUnlockPinHash`: the support PIN is per device, not part of a policy. `kiosk.fallbackUrl` must be `https` with a host in `AGENT_KIOSK_URL_HOSTS` (comma-separated, default `app.passportos.co`), else `VALIDATION`. `agent.policy.list` / `get` never return a PIN. A new key is allowed (version 1 on approval).
+  - **`agent.policy.assign`**: args `{ deviceId, key }`. `standard` (returns `{ status: "done" }`) only while the device is **fresh**, decided on the server: no policy was ever assigned to it **and** its agent registered less than 30 minutes ago (what the device reports, such as `policyVersionApplied`, plays no part). Otherwise `destructive` (returns `awaiting_approval`; the approver types the asset tag).
+- **API keys** (portal only):
+  - **`apiKeys.create`**: args `{ name, scopes, expiresAt? }`. Returns `{ key }`, shown **once**.
+  - **`apiKeys.list`** / **`apiKeys.revoke`**: args `{ keyId }`. `create` and `revoke` need `via: "portal"`. A key is `mdk_<8 hex>_<43 base64url>`.
+  - Automation uses `POST /api/v1/ext` with `Authorization: Bearer mdk_...` and `{ op, args }` (allowlist in `docs/AGENT.md` section 6; `agent.command.issue` takes `{ deviceId, type, params?, reason? }`). Denied ops are `FORBIDDEN`.
+  - **Field limits (`inventory:write`).** `devices.update` through a key may patch only: `name`, `make`, `model`, `locationId`, `assigneeSub`, `assigneeName`, `assigneeTeam`, `purpose`, `purposeNote`, `notes`, `purchaseDate`, `vendor`, `priceCents`, `currency`, `orderRef`, `warrantyEnd`, `warrantyProvider`, `warrantyNotes`. Any other field (`status`, `serial`, `imei`, `imei2`, `wifiMac`, `ethernetMac`, `type`, `osName`, any `mdm*` or `passport*`) is `FORBIDDEN` and nothing is applied. `devices.create` through a key always creates the device with `status: "in_stock"` (a given status is overridden) and refuses `mdm*` / `passport*` fields with `FORBIDDEN`. Portal calls are not limited.
+- **RPC token additions** (section 1):
+  - `via: "portal"` (required for protective and destructive ops and for approvals).
+  - `soleAdmin?: boolean`: MyMoonlit sets it to true only when the actor is `staff_owner` and no other active `staff_owner` or `staff_admin` exists.
+
+Device endpoints (`/agent/v1/*`) are not RPC: they are specified in `docs/AGENT.md` sections 4 and 5. Precision: `serverTime` is in every response, errors included; the app catalog route returns `sha256` and `signingCertSha256` as lowercase hex; a GET's `bh` is the hash of the empty string (an empty `bh` is also accepted).
 
 MDM webhook (not part of the RPC): `POST /mdm/pubsub`. It accepts Google Pub/Sub push with a Google-signed OIDC token, whose audience is `AMAPI_PUBSUB_AUDIENCE` and whose email is `AMAPI_PUBSUB_SERVICE_ACCOUNT`.
+
 
 ## 5. Reference client (MyMoonlit side, Convex action)
 

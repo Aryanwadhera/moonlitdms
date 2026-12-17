@@ -9,3 +9,4 @@ process.env.DMS_KEY_VERSION = "1";
 process.env.MYMOONLIT_ORIGIN = "https://my.moonlit.test";
 process.env.CONVEX_SITE_URL = "https://dms.test";
 process.env.MDM_PROVIDER = "fake";
+process.env.DMS_APIKEY_HMAC_KEY = b64(32);

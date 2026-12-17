@@ -1,8 +1,8 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { internal } from "../convex/_generated/api";
 import { fakeState, simulateFakeEnrollment } from "../convex/mdm/fake";
 import { buildKioskPolicy, changedTopLevelKeys, kioskPackageOf } from "../convex/mdm/policies";
-import { admin, connect, dump, getDevice, mkDevice, setup, type T } from "./mdmSetup";
+import { admin, connect, dump, getDevice, mkDevice, other, setup, type T } from "./mdmSetup";
 
 let t: T;
 beforeEach(() => {
@@ -48,7 +48,7 @@ describe("connect", () => {
     const id = await mkDevice(t);
     await expect(t.action(internal.mdm.enroll.create, { actor: admin, args: { deviceId: id, policyKey: "passport-kiosk-v1" } })).rejects.toThrow(/not connected/);
     await expect(t.query(internal.mdm.status.snapshotGet, { actor: admin, args: { deviceId: id } })).rejects.toThrow(/not connected/);
-    await expect(t.query(internal.mdm.status.unmatchedList, { actor: admin, args: {} })).rejects.toThrow(/not connected/);
+    // unmatched.list needs no provider connection (agent registrations land there too)
   });
 });
 
@@ -112,7 +112,9 @@ describe("enroll", () => {
 });
 
 describe("policies", () => {
-  const upd = (args: any) => t.action(internal.mdm.policies.update, { actor: admin, args });
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+  const upd = (args: any) => t.mutation(internal.mdm.policies.update, { actor: admin, args });
 
   it("seeds passport-kiosk-v1 on list/get with the documented fields", async () => {
     const { items } = await t.mutation(internal.mdm.policies.list, { actor: admin, args: {} });
@@ -144,29 +146,71 @@ describe("policies", () => {
     expect(kioskPackageOf(buildKioskPolicy({ kioskPackage: "x.y.z" }))).toBe("x.y.z");
   });
 
-  it("update requires the typed key and a reason, then bumps the version, patches the provider and audits key names", async () => {
-    await connect(t);
-    const cur = (await t.mutation(internal.mdm.policies.get, { actor: admin, args: { key: "passport-kiosk-v1" } })).body as any;
-    const body = { ...cur, factoryResetDisabled: false, screenCaptureDisabled: true };
-    await expect(upd({ key: "passport-kiosk-v1", body, reason: "r", confirm: { assetTagOrKey: "wrong" } })).rejects.toThrow(/confirm/);
-    await expect(upd({ key: "passport-kiosk-v1", body, reason: " ", confirm: { assetTagOrKey: "passport-kiosk-v1" } })).rejects.toThrow(/reason/);
-    await expect(upd({ key: "passport-kiosk-v1", body: cur, reason: "r", confirm: { assetTagOrKey: "passport-kiosk-v1" } })).rejects.toThrow(/no changes/);
-    expect((await t.mutation(internal.mdm.policies.get, { actor: admin, args: { key: "passport-kiosk-v1" } })).version).toBe(1);
+  const approvePolicy = (commandId: any, key: string) => t.mutation(internal.mdm.commands.approve, { actor: other, args: { commandId, phrase: key } });
+  const getP = async () => (await t.mutation(internal.mdm.policies.get, { actor: admin, args: { key: "passport-kiosk-v1" } })) as any;
 
-    const r = await upd({ key: "passport-kiosk-v1", body, reason: "allow screenshots", confirm: { assetTagOrKey: "passport-kiosk-v1" } });
-    expect(r).toEqual({ key: "passport-kiosk-v1", version: 2, changedKeys: ["factoryResetDisabled", "screenCaptureDisabled"] });
-    expect((fakeState.policies.get("passport-kiosk-v1") as any).screenCaptureDisabled).toBe(true);
+  it("update is a destructive request: nothing changes until a second admin approves, then the provider is patched and the version bumps", async () => {
+    await connect(t);
+    const cur = (await getP()).body as any;
+    const body = { ...cur, factoryResetDisabled: false, screenCaptureDisabled: true };
+    const k = "passport-kiosk-v1";
+    await expect(upd({ key: k, body, reason: "r", confirm: { assetTagOrKey: "wrong" } })).rejects.toThrow(/confirm/);
+    await expect(upd({ key: k, body, reason: " ", confirm: { assetTagOrKey: k } })).rejects.toThrow(/reason/);
+    await expect(upd({ key: k, body: cur, reason: "r", confirm: { assetTagOrKey: k } })).rejects.toThrow(/no changes/);
+    await expect(t.mutation(internal.mdm.policies.update, { actor: { ...admin, via: undefined }, args: { key: k, body, reason: "r", confirm: { assetTagOrKey: k } } })).rejects.toThrow(/portal/);
+    expect((await getP()).version).toBe(1);
+
+    const r: any = await upd({ key: k, body, reason: "allow screenshots", confirm: { assetTagOrKey: k } });
+    expect(r.status).toBe("awaiting_approval");
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect((await getP()).version).toBe(1); // not yet
+    expect((fakeState.policies.get(k) as any).screenCaptureDisabled).toBe(false); // the provider still has the old one
+    await expect(upd({ key: k, body, reason: "again", confirm: { assetTagOrKey: k } })).rejects.toThrow(/already awaiting/);
+    const pending: any = await t.query(internal.mdm.commands.approvalsPending, { actor: admin, args: {} });
+    expect(pending.items[0]).toMatchObject({ type: "policy_change", targetKey: k });
+    expect(pending.items[0].params.body).toBeUndefined();
+    await expect(t.mutation(internal.mdm.commands.approve, { actor: admin, args: { commandId: r.commandId, phrase: k } })).rejects.toThrow(/different admin/);
+
+    await approvePolicy(r.commandId, k);
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect((await getP()).version).toBe(2);
+    expect((fakeState.policies.get(k) as any).screenCaptureDisabled).toBe(true);
+    expect(((await dump(t)).mdmCommands as any[]).find((c) => c._id === r.commandId)).toMatchObject({ status: "done", approvedBySub: other.sub });
     const log = ((await dump(t)).auditLog as any[]).find((a) => a.action === "mdm.policy.update");
     expect(log.meta.changedKeys).toEqual(["factoryResetDisabled", "screenCaptureDisabled"]);
     expect(JSON.stringify(log.meta)).not.toContain("true"); // names only, never values
   });
 
-  it("does not bump the version when the provider rejects the patch", async () => {
+  it("does not bump the version when the provider rejects the patch after approval", async () => {
     await connect(t);
-    const cur = (await t.mutation(internal.mdm.policies.get, { actor: admin, args: { key: "passport-kiosk-v1" } })).body as any;
+    const cur = (await getP()).body as any;
+    const k = "passport-kiosk-v1";
+    const r: any = await upd({ key: k, body: { ...cur, keyguardDisabled: false }, reason: "r", confirm: { assetTagOrKey: k } });
     fakeState.failNext = "google said no";
-    await expect(upd({ key: "passport-kiosk-v1", body: { ...cur, keyguardDisabled: false }, reason: "r", confirm: { assetTagOrKey: "passport-kiosk-v1" } })).rejects.toThrow(/google said no/);
-    expect((await t.mutation(internal.mdm.policies.get, { actor: admin, args: { key: "passport-kiosk-v1" } })).version).toBe(1);
+    await approvePolicy(r.commandId, k);
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect((await getP()).version).toBe(1);
+    expect(((await dump(t)).mdmCommands as any[]).find((c) => c._id === r.commandId)).toMatchObject({ status: "failed", error: expect.stringContaining("google said no") });
+  });
+
+  it("a rejected update changes nothing, and a proposal made on a stale version fails at approval", async () => {
+    await connect(t);
+    const cur = (await getP()).body as any;
+    const k = "passport-kiosk-v1";
+    const a: any = await upd({ key: k, body: { ...cur, keyguardDisabled: false }, reason: "r", confirm: { assetTagOrKey: k } });
+    await t.mutation(internal.mdm.commands.reject, { actor: other, args: { commandId: a.commandId, reason: "no" } });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect((await getP()).version).toBe(1);
+    expect((fakeState.policies.get(k) as any).keyguardDisabled).toBe(true);
+    const b: any = await upd({ key: k, body: { ...cur, keyguardDisabled: false }, reason: "r", confirm: { assetTagOrKey: k } });
+    await t.run(async (ctx) => {
+      const p = (await ctx.db.query("mdmPolicies").collect())[0];
+      await ctx.db.patch(p._id, { version: 5 });
+    });
+    await approvePolicy(b.commandId, k);
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(((await dump(t)).mdmCommands as any[]).find((c) => c._id === b.commandId)).toMatchObject({ status: "failed" });
+    expect((fakeState.policies.get(k) as any).keyguardDisabled).toBe(true);
   });
 
   it("changedTopLevelKeys only reports differing top-level names", () => {

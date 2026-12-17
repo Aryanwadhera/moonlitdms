@@ -115,7 +115,7 @@ describe("request builders", () => {
       type: "START_LOST_MODE",
       startLostModeParams: { lostMessage: { defaultMessage: "Call us" }, lostPhoneNumber: { defaultMessage: "+1555" } },
     });
-    expect(commandBody("clear_app_data", { packageNames: ["a.b"] })).toEqual({ type: "CLEAR_APP_DATA", clearAppsDataParams: { packageNames: ["a.b"] } });
+    expect(commandBody("clear_app_data", { packageName: "a.b" })).toEqual({ type: "CLEAR_APP_DATA", clearAppsDataParams: { packageNames: ["a.b"] } });
   });
 
   it("wipe query", () => {

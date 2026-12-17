@@ -76,5 +76,8 @@ export async function verifyRpc(ctx: ActionCtx, request: Request, rawBody: strin
   }
 
   const name = typeof payload.name === "string" ? payload.name : undefined;
-  return { sub, name, role: role as Actor["role"] };
+  // Optional claims. Anything but the exact expected values is ignored, so a missing or odd claim never grants more.
+  const via = payload.via === "portal" ? ("portal" as const) : undefined;
+  const soleAdmin = payload.soleAdmin === true ? true : undefined;
+  return { sub, name, role: role as Actor["role"], ...(via ? { via } : {}), ...(soleAdmin ? { soleAdmin } : {}) };
 }

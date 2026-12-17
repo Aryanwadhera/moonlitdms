@@ -124,7 +124,7 @@ export function commandBody(type: ProviderCommandType, params?: CommandParams): 
       return { type: "START_LOST_MODE", startLostModeParams: p };
     }
     case "clear_app_data":
-      return { type: "CLEAR_APP_DATA", clearAppsDataParams: { packageNames: params?.packageNames ?? [] } };
+      return { type: "CLEAR_APP_DATA", clearAppsDataParams: { packageNames: params?.packageName ? [params.packageName] : [] } };
   }
 }
 

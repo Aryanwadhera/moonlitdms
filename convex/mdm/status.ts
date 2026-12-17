@@ -5,6 +5,7 @@ import { vActor } from "../lib/actor";
 import { audit } from "../lib/audit";
 import { fail } from "../lib/errors";
 import { providerName } from "./provider";
+import { kioskRunning } from "../agent/core";
 import { connectedEnterprise, getSettings, requireConnected } from "./util";
 import { processEnv } from "./env";
 
@@ -36,18 +37,18 @@ export const status = internalQuery({
 export const snapshotGet = internalQuery({
   args: { actor: vActor, args: v.object({ deviceId: v.id("devices") }) },
   handler: async (ctx, { args }) => {
-    await requireConnected(ctx);
     const device = await ctx.db.get(args.deviceId);
+    // Agent devices need no MDM connection (the agent has no cloud tenant).
+    if (device?.mdmProvider !== "agent") await requireConnected(ctx);
     if (!device) fail("NOT_FOUND", "Device not found");
     const snap = await ctx.db.query("mdmSnapshots").withIndex("by_device", (q) => q.eq("deviceId", args.deviceId)).first();
-    return snap ? { ...snap, snapshotId: snap._id } : null;
+    return snap ? { ...snap, snapshotId: snap._id, kioskRunning: kioskRunning(snap, Date.now()) } : null;
   },
 });
 
 export const unmatchedList = internalQuery({
   args: { actor: vActor, args: v.object({}) },
   handler: async (ctx) => {
-    await requireConnected(ctx);
     const rows = await ctx.db.query("mdmUnmatched").collect();
     return {
       items: rows
@@ -61,9 +62,14 @@ export const unmatchedList = internalQuery({
 export const unmatchedResolve = internalMutation({
   args: { actor: vActor, args: v.object({ id: v.id("mdmUnmatched"), deviceId: v.union(v.id("devices"), v.literal("ignore")) }) },
   handler: async (ctx, { actor, args }) => {
-    await requireConnected(ctx);
     const row = await ctx.db.get(args.id);
     if (!row) fail("NOT_FOUND", "Unmatched device not found");
+    if (row.provider !== "agent" || args.deviceId !== "ignore") {
+      if (row.provider === "agent") {
+        fail("CONFLICT", "An agent registration cannot be bound by hand. Fix the conflict (retire or correct the other asset), then enroll again with a new QR");
+      }
+      await requireConnected(ctx);
+    }
     if (row.resolvedAt !== undefined) fail("CONFLICT", "Already resolved");
     const now = Date.now();
     if (args.deviceId === "ignore") {

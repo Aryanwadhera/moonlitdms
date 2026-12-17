@@ -47,7 +47,7 @@ export type CommandParams = {
   message?: string;
   phoneNumber?: string;
   organization?: string;
-  packageNames?: string[];
+  packageName?: string;
 };
 
 export type WipeParams = { reason?: string; preserveResetProtection?: boolean };
