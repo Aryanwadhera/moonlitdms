@@ -4,6 +4,17 @@ import { v, type Infer } from "convex/values";
 // device, keeps only the known fields with sane types and sizes, and drops the rest, so the strict validator below never
 // rejects a newer agent that sends extra fields.
 
+export const INSTALL_STATES = ["downloading", "verifying", "installing", "needs_user_action", "installed", "failed"] as const;
+export const vInstall = v.object({
+  package: v.string(),
+  versionCode: v.optional(v.number()),
+  state: v.union(v.literal("downloading"), v.literal("verifying"), v.literal("installing"), v.literal("needs_user_action"), v.literal("installed"), v.literal("failed")),
+  pct: v.optional(v.number()),
+  code: v.optional(v.string()),
+  message: v.optional(v.string()),
+  at: v.number(),
+});
+
 export const vTelemetry = v.object({
   battery: v.optional(
     v.object({
@@ -49,6 +60,7 @@ export const vTelemetry = v.object({
   ),
   apps: v.optional(v.array(v.object({ package: v.string(), versionName: v.optional(v.string()), versionCode: v.optional(v.number()) }))),
   screenOn: v.optional(v.boolean()),
+  install: v.optional(vInstall),
   supportSession: v.optional(v.object({ startedAt: v.number(), until: v.number(), by: v.union(v.literal("pin"), v.literal("remote")), codeId: v.optional(v.string()), codeLabel: v.optional(v.string()) })),
   location: v.optional(v.object({ lat: v.number(), lng: v.number(), accuracyM: v.optional(v.number()), at: v.optional(v.number()) })),
   agentVersion: v.optional(v.string()),
@@ -140,6 +152,23 @@ export function normalizeTelemetry(raw: unknown): Telemetry {
       });
   }
   out.screenOn = bool(t.screenOn);
+  if (isObj(t.install)) {
+    const pkg = str(t.install.package, 200);
+    const state = (INSTALL_STATES as readonly unknown[]).includes(t.install.state) ? (t.install.state as (typeof INSTALL_STATES)[number]) : undefined;
+    const at = nonNeg(t.install.at);
+    if (pkg && state && at !== undefined) {
+      const pct = nonNeg(t.install.pct);
+      out.install = clean({
+        package: pkg,
+        versionCode: nonNeg(t.install.versionCode),
+        state,
+        pct: pct === undefined ? undefined : Math.min(100, pct),
+        code: str(t.install.code, 60),
+        message: str(t.install.message, 200),
+        at,
+      }) as Telemetry["install"];
+    }
+  }
   if (isObj(t.supportSession)) {
     const startedAt = nonNeg(t.supportSession.startedAt);
     const until = nonNeg(t.supportSession.until);

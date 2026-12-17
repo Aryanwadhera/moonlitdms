@@ -435,6 +435,7 @@ export const heartbeat = internalMutation({
       kioskLastForegroundAt: t.kiosk ? t.kiosk.lastForegroundAt : prior?.kioskLastForegroundAt,
       network: t.network ?? prior?.network,
       supportSession: t.supportSession,
+      install: t.install ?? prior?.install,
       sims: sims?.sims ?? prior?.sims,
       location,
       errors: t.errors,
@@ -461,6 +462,21 @@ export const heartbeat = internalMutation({
           until: t.supportSession.until,
           minutes: Math.max(0, Math.round((t.supportSession.until - t.supportSession.startedAt) / 60_000)),
           ...(t.supportSession.codeLabel ? { codeLabel: t.supportSession.codeLabel } : {}),
+        },
+      });
+    }
+    // A failed or blocked install is audited once per `at` (field names and codes only, never the status message).
+    if (t.install && (t.install.state === "failed" || t.install.state === "needs_user_action") && prior?.install?.at !== t.install.at) {
+      await audit(ctx, {
+        actor: agentActor(ad._id),
+        action: `agent.install.${t.install.state}`,
+        targetType: "agentDevice",
+        targetId: ad._id,
+        deviceId: device._id,
+        meta: {
+          package: t.install.package,
+          ...(t.install.versionCode !== undefined ? { versionCode: t.install.versionCode } : {}),
+          ...(t.install.code ? { code: t.install.code } : {}),
         },
       });
     }

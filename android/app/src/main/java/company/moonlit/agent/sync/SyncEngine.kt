@@ -7,6 +7,8 @@ import company.moonlit.agent.commands.Command
 import company.moonlit.agent.commands.CommandProcessor
 import company.moonlit.agent.commands.DeviceCommandExecutor
 import company.moonlit.agent.commands.ExecutedLog
+import company.moonlit.agent.commands.Installs
+import company.moonlit.agent.commands.SelfUpdateAck
 import company.moonlit.agent.graph
 import company.moonlit.agent.kiosk.HomeActivity
 import company.moonlit.agent.kiosk.KioskAction
@@ -77,10 +79,14 @@ class SyncEngine(private val ctx: Context) {
         val includeLocation = policy?.reportLocation == true || lostDue
         if (lostDue) store.lastLostLocationAt = now
         val telemetry = collector.collect(policy, includeLocation)
+        // Install progress rides along while an install is pending and once after it ends.
+        val install = Installs.telemetry.forHeartbeat()
+        if (install != null) telemetry.put("install", install.toJson())
         // Local audit of a support session, sent once.
         val pendingSupport = store.pendingSupportSession
         if (pendingSupport != null) runCatching { telemetry.put("supportSession", JSONObject(pendingSupport)) }
         val res = g.client.heartbeat(telemetry)
+        Installs.telemetry.markSent(install)
         if (pendingSupport != null && store.pendingSupportSession == pendingSupport) store.pendingSupportSession = null
         store.lastHeartbeatAt = System.currentTimeMillis()
         if (!store.revoked) enqueue(res.commands)
@@ -97,6 +103,31 @@ class SyncEngine(private val ctx: Context) {
         } else if (now - lastAppCheck > APP_CHECK_MS) {
             policy?.let { runCatching { ensureRequiredApps(it) } }
         }
+    }
+
+    /**
+     * The agent updating itself replaces this process, so `update_app` never gets to ack. [DeviceCommandExecutor] stores
+     * the command id and target versionCode before committing; on the next start the installed version tells the result.
+     */
+    suspend fun ackPendingSelfUpdate() {
+        val raw = store.pendingSelfUpdate ?: return
+        val o = runCatching { JSONObject(raw) }.getOrNull()
+        val id = o?.optString("commandId").orEmpty()
+        if (o == null || id.isEmpty()) {
+            store.pendingSelfUpdate = null
+            return
+        }
+        val outcome = SelfUpdateAck.decide(installedVersion(ctx.packageName), o.optLong("versionCode", Long.MAX_VALUE))
+        val result = if (outcome.status == "done") JSONObject().put("versionCode", installedVersion(ctx.packageName) ?: 0L) else null
+        var accepted = false
+        for (i in 0 until 3) {
+            accepted = runCatching { g.client.ack(id, outcome.status, result, outcome.error).accepted }.getOrDefault(false)
+            if (accepted) break
+            kotlinx.coroutines.delay(2_000)
+        }
+        // Record it so a redelivered command is never run again; unacked entries are re-acked by the command processor.
+        ExecutedLog(store.kvStore).put(ExecutedLog.Entry(id, outcome.status, result?.toString(), outcome.error, accepted))
+        store.pendingSelfUpdate = null
     }
 
     suspend fun poll() {
@@ -178,6 +209,10 @@ class SyncEngine(private val ctx: Context) {
 
             override fun onInstalling() {
                 KioskSetup.status = SetupStatus.Installing
+            }
+
+            override fun onNeedsUserAction() {
+                KioskSetup.status = SetupStatus.NeedsConfirmation
             }
         })
         result.getOrElse { throw it }

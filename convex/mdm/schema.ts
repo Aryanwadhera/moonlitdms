@@ -104,6 +104,18 @@ export const mdmTables = {
     bootAt: v.optional(v.number()),
     screenOn: v.optional(v.boolean()),
     supportSession: v.optional(v.object({ startedAt: v.number(), until: v.number(), by: v.union(v.literal("pin"), v.literal("remote")), codeId: v.optional(v.string()), codeLabel: v.optional(v.string()) })),
+    // Latest install progress or result reported by the agent (docs/AGENT.md section 5).
+    install: v.optional(
+      v.object({
+        package: v.string(),
+        versionCode: v.optional(v.number()),
+        state: v.union(v.literal("downloading"), v.literal("verifying"), v.literal("installing"), v.literal("needs_user_action"), v.literal("installed"), v.literal("failed")),
+        pct: v.optional(v.number()),
+        code: v.optional(v.string()),
+        message: v.optional(v.string()),
+        at: v.number(),
+      }),
+    ),
     kioskPackage: v.optional(v.string()),
     kioskInLockTask: v.optional(v.boolean()),
     kioskForeground: v.optional(v.boolean()),

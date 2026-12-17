@@ -130,10 +130,13 @@ class KioskUpdateTest {
 
     @Test
     fun setupTextAndErrorCodes() {
-        assertEquals("Waiting for the catalog…", KioskSetup.describe(SetupStatus.WaitingCatalog, 0))
-        assertEquals("Downloading 42%", KioskSetup.describe(SetupStatus.Downloading(42), 0))
-        assertEquals("Installing…", KioskSetup.describe(SetupStatus.Installing, 0))
-        assertEquals("Install failed (NETWORK). Retrying in 3s.", KioskSetup.describe(SetupStatus.Failed("NETWORK", 3_000), 0))
+        assertEquals("Setting up your Moonlit Device", KioskSetup.TITLE)
+        assertEquals("Waiting for Passport OS to be approved in MyMoonlit", KioskSetup.describe(SetupStatus.WaitingCatalog, 0))
+        assertEquals("Downloading Passport OS… 42%", KioskSetup.describe(SetupStatus.Downloading(42), 0))
+        assertEquals("Installing Passport OS…", KioskSetup.describe(SetupStatus.Installing, 0))
+        assertEquals("Needs confirmation on this tablet", KioskSetup.describe(SetupStatus.NeedsConfirmation, 0))
+        assertEquals("Install failed (NETWORK) \u2014 retrying in 3s", KioskSetup.describe(SetupStatus.Failed("NETWORK", 3_000), 0))
+        assertEquals("install_timeout", SetupErrors.code(company.moonlit.agent.commands.InstallFailure("install_timeout", "x")))
         assertEquals("SHA256_MISMATCH", SetupErrors.code(IllegalStateException("sha256 mismatch")))
         assertEquals("INSTALL_4", SetupErrors.code(IllegalStateException("install failed: status 4 INSTALL_FAILED_X")))
         assertEquals("NETWORK", SetupErrors.code(java.io.IOException("boom")))
@@ -210,6 +213,22 @@ class PanelAvailabilityTest {
         assertEquals(HomeRoute.LAUNCH_KIOSK, route(launchedAt = 0)) // boot, nothing launched yet
         assertEquals(HomeRoute.LAUNCH_KIOSK, route(launchedAt = 59_000)) // kiosk died right after launch: relaunch
         assertEquals(HomeRoute.PANEL, route(panel = true, launchedAt = 59_999))
+    }
+
+    @Test
+    fun setupRoutesToTheUnlockedGridWhileUnlockedAndToSetupWhileLocked() {
+        // No kiosk app yet: an open unlocked session (code or remote support_session) shows the grid, never Setup.
+        assertEquals(HomeRoute.SUPPORT, route(installed = false, support = true))
+        assertEquals(HomeRoute.SUPPORT, route(installed = false, support = true, force = true, panel = true))
+        // Locked again: back to Setup.
+        assertEquals(HomeRoute.SETUP, route(installed = false, support = false))
+        assertEquals(HomeRoute.SETUP, route(installed = false, support = false, force = true))
+        // Device info from Setup opens the panel; unlocking still wins over it.
+        assertEquals(HomeRoute.PANEL, route(installed = false, panel = true))
+        assertEquals(HomeRoute.SUPPORT, route(installed = false, panel = true, support = true))
+        // Lost and not-enrolled still win over everything.
+        assertEquals(HomeRoute.LOST, route(installed = false, support = true, lost = true))
+        assertEquals(HomeRoute.NOT_ENROLLED, route(installed = false, support = true, enrolled = false))
     }
 
     @Test

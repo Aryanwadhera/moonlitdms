@@ -176,3 +176,37 @@ describe("MyMoonlit gaps: command labels and supportPinSet", () => {
     expect(JSON.stringify(after)).not.toContain("pbkdf2");
   });
 });
+
+describe("install telemetry", () => {
+  const snapOf = (a: { deviceId: any }) => t.run((ctx) => ctx.db.query("mdmSnapshots").withIndex("by_device", (q: any) => q.eq("deviceId", a.deviceId)).first()) as Promise<any>;
+  const audits = async (action: string) => (await t.run((ctx) => ctx.db.query("auditLog").collect())).filter((e: any) => e.action === action) as any[];
+
+  it("stores install on the snapshot, keeps it when absent, and drops junk", async () => {
+    const a = await enrolledAgent(t);
+    const at = Date.now();
+    await hb(a, { install: { package: "co.passportos.counter", versionCode: 2, state: "downloading", pct: 42, at, extra: "x" } });
+    expect((await snapOf(a)).install).toEqual({ package: "co.passportos.counter", versionCode: 2, state: "downloading", pct: 42, at });
+    await hb(a, {});
+    expect((await snapOf(a)).install.state).toBe("downloading");
+    await hb(a, { install: { package: "p.q", state: "bogus", at } });
+    expect((await snapOf(a)).install.package).toBe("co.passportos.counter");
+    await hb(a, { install: { package: "p.q", state: "installing", message: "m".repeat(500), at: at + 1 } });
+    expect((await snapOf(a)).install.message).toHaveLength(200);
+  });
+
+  it("audits failed and needs_user_action once per at, without the message", async () => {
+    const a = await enrolledAgent(t);
+    const at = Date.now();
+    const failed = { package: "co.passportos.counter", versionCode: 2, state: "failed", code: "install_timeout", message: "secret detail", at };
+    await hb(a, { install: failed });
+    await hb(a, { install: failed });
+    const rows = await audits("agent.install.failed");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].meta).toEqual({ package: "co.passportos.counter", versionCode: 2, code: "install_timeout" });
+    expect(rows[0].deviceId).toBe(a.deviceId);
+    await hb(a, { install: { ...failed, state: "needs_user_action", code: undefined, at: at + 10 } });
+    expect(await audits("agent.install.needs_user_action")).toHaveLength(1);
+    await hb(a, { install: { ...failed, state: "installed", at: at + 20 } });
+    expect(await audits("agent.install.installed")).toHaveLength(0);
+  });
+});

@@ -76,9 +76,18 @@ internal object Brand {
     }
 }
 
-/** "Setting up Passport OS…" with live install status, a retry button after a failure, and a compact device block. */
-internal class SetupView(private val ctx: Context, private val onRetry: () -> Unit) {
-    private val title = Brand.text(ctx, "Setting up Passport OS…", 30f, face = Brand.SANS_LIGHT)
+/**
+ * "Setting up your Moonlit Device" with live install status, a retry button after a failure, the same support entry
+ * points as the Device panel (Exit kiosk, Device info) and a compact device block.
+ */
+internal class SetupView(
+    private val ctx: Context,
+    private val onRetry: () -> Unit,
+    private val onExitKiosk: () -> Unit,
+    private val onDeviceInfo: () -> Unit,
+) {
+    private val title = Brand.text(ctx, KioskSetup.TITLE, 30f, face = Brand.SANS_LIGHT)
+    private val message = Brand.text(ctx, "", 16f, Brand.MUTED)
     private val status = Brand.text(ctx, "", 19f, Brand.MUTED)
     private val retry = Brand.button(ctx, "Retry now") { onRetry() }.apply { visibility = View.GONE }
     private val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
@@ -92,8 +101,17 @@ internal class SetupView(private val ctx: Context, private val onRetry: () -> Un
         col.addView(title)
         col.addView(status, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Brand.dp(ctx, 12) })
         col.addView(retry, LinearLayout.LayoutParams(Brand.dp(ctx, 220), Brand.dp(ctx, 52)).apply { topMargin = Brand.dp(ctx, 20) })
+        val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(Brand.button(ctx, "Exit kiosk") { onExitKiosk() }, LinearLayout.LayoutParams(0, Brand.dp(ctx, 56), 1f).apply { rightMargin = Brand.dp(ctx, 8) })
+        row.addView(Brand.button(ctx, "Device info") { onDeviceInfo() }, LinearLayout.LayoutParams(0, Brand.dp(ctx, 56), 1f).apply { leftMargin = Brand.dp(ctx, 8) })
+        col.addView(row, LinearLayout.LayoutParams(Brand.dp(ctx, 420), ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Brand.dp(ctx, 28) })
+        col.addView(message, LinearLayout.LayoutParams(Brand.dp(ctx, 420), ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Brand.dp(ctx, 12) })
         col.addView(info, LinearLayout.LayoutParams(Brand.dp(ctx, 520), ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Brand.dp(ctx, 36) })
         view = Brand.scroll(ctx, col)
+    }
+
+    fun say(s: String) {
+        message.text = s
     }
 
     fun render(nowMs: Long) {
@@ -117,6 +135,7 @@ internal class PanelView(
 ) {
     private val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
     private val message = Brand.text(ctx, "", 16f, Brand.MUTED)
+    private val back = Brand.button(ctx, "Back to Passport OS", primary = true) { onBack() }
     val view: View
 
     init {
@@ -126,13 +145,18 @@ internal class PanelView(
         header.addView(Brand.text(ctx, "This tablet", 26f, face = Brand.SANS_LIGHT, center = false))
         col.addView(header, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         col.addView(info, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Brand.dp(ctx, 20) })
-        col.addView(Brand.button(ctx, "Back to Passport OS", primary = true) { onBack() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Brand.dp(ctx, 88)).apply { topMargin = Brand.dp(ctx, 28) })
+        col.addView(back, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Brand.dp(ctx, 88)).apply { topMargin = Brand.dp(ctx, 28) })
         val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
         row.addView(Brand.button(ctx, "Sync now") { onSync() }, LinearLayout.LayoutParams(0, Brand.dp(ctx, 56), 1f).apply { rightMargin = Brand.dp(ctx, 8) })
         row.addView(Brand.button(ctx, "Exit kiosk") { onStaffExit() }, LinearLayout.LayoutParams(0, Brand.dp(ctx, 56), 1f).apply { leftMargin = Brand.dp(ctx, 8) })
         col.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Brand.dp(ctx, 16) })
         col.addView(message, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Brand.dp(ctx, 16) })
         view = Brand.scroll(ctx, col)
+    }
+
+    /** "Back to Passport OS" once the kiosk app is installed, a plain "Back" on the Setup screen's Device info. */
+    fun setBackLabel(label: String) {
+        back.text = label
     }
 
     fun refresh() {
