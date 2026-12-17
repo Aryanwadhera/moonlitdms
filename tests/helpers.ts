@@ -30,13 +30,15 @@ type TokenOpts = {
   ttl?: number; // exp - iat, seconds
   jti?: string;
   bh?: string;
+  via?: string;
+  soleAdmin?: boolean;
   key?: KeyLike;
 };
 
 export async function signToken(body: string, o: TokenOpts = {}): Promise<string> {
   const iat = o.iat ?? Math.floor(Date.now() / 1000);
   const bh = o.bh ?? b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body))));
-  return new SignJWT({ name: o.name ?? ADMIN.name, role: o.role ?? ADMIN.role, bh })
+  return new SignJWT({ name: o.name ?? ADMIN.name, role: o.role ?? ADMIN.role, bh, ...(o.via ? { via: o.via } : {}), ...(o.soleAdmin !== undefined ? { soleAdmin: o.soleAdmin } : {}) })
     .setProtectedHeader({ alg: "ES256", kid: KID, typ: "JWT" })
     .setIssuer(o.iss ?? "mymoonlit")
     .setAudience(o.aud ?? "moonlitdms")

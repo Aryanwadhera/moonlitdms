@@ -21,96 +21,90 @@ async function bound(o: Record<string, any> = {}) {
   seedFakeDevice({ name: NAME, serial: "S" });
   return id;
 }
-const request = (deviceId: any, type: any, params?: any, actor = admin) =>
-  t.mutation(internal.mdm.commands.request, { actor, args: { deviceId, type, reason: "testing", params } });
-const confirm = (commandId: any, phrase: string, actor = admin) =>
-  t.mutation(internal.mdm.commands.confirm, { actor, args: { commandId, phrase } });
+const request = (deviceId: any, type: any, params?: any, actor = admin, phrase?: string) =>
+  t.mutation(internal.mdm.commands.request, { actor, args: { deviceId, type, reason: "testing", params, phrase } });
+const approve = (commandId: any, phrase: string, actor = other) =>
+  t.mutation(internal.mdm.commands.approve, { actor, args: { commandId, phrase } });
 const cmd = (id: any) => t.run((ctx) => ctx.db.get(id)) as Promise<any>;
 const settle = () => t.finishAllScheduledFunctions(vi.runAllTimers);
+const tagOf = async (id: any) => (await getDevice(t, id))!.assetTag;
+/** Requests a destructive command with the right typed phrase and approves it as a different admin. */
+async function requestAndApprove(id: any, type: any, params?: any) {
+  const tag = await tagOf(id);
+  const r: any = await request(id, type, params, admin, `${type.toUpperCase()} ${tag}`);
+  await approve(r.commandId, tag);
+  return r.commandId;
+}
 
-describe("two-step commands", () => {
-  it("request -> confirm -> provider call -> done, all audited", async () => {
+describe("tiers on a provider device (fake)", () => {
+  it("standard: the asset tag executes at once, no second person", async () => {
     const id = await bound();
-    const tag = (await getDevice(t, id))!.assetTag;
-    const r = await request(id, "reboot");
-    expect(r.confirmPhrase).toBe(tag);
-    expect(r.confirmDeadline - Date.now()).toBeGreaterThan(119_000);
-    expect(r.confirmDeadline - Date.now()).toBeLessThanOrEqual(125_000);
-    expect((await cmd(r.commandId)).status).toBe("awaiting_confirm");
-    expect(fakeState.commands).toHaveLength(0); // nothing sent before confirm
-    await confirm(r.commandId, tag);
+    const tag = await tagOf(id);
+    await expect(request(id, "reboot")).rejects.toThrow(/asset tag/);
+    const r: any = await request(id, "reboot", undefined, admin, tag);
+    expect(r.status).toBe("pending");
+    expect(fakeState.commands).toHaveLength(0); // scheduled, not yet run
     await settle();
     const c = await cmd(r.commandId);
     expect(c.status).toBe("done");
+    expect(c.tier).toBe("standard");
     expect(c.providerOperation).toMatch(/operations\/op0001/);
     expect(fakeState.commands).toMatchObject([{ deviceName: NAME, type: "reboot" }]);
     const actions = (await dump(t)).auditLog.map((a: any) => a.action);
-    expect(actions).toEqual(expect.arrayContaining(["mdm.command.request", "mdm.command.confirm", "mdm.command.result"]));
+    expect(actions).toEqual(expect.arrayContaining(["mdm.command.request", "mdm.command.result"]));
   });
 
-  it("refuses a confirm from a different sub", async () => {
+  it("protective: needs the portal and the asset tag", async () => {
     const id = await bound();
-    const r = await request(id, "lock");
-    const tag = (await getDevice(t, id))!.assetTag;
-    await expect(confirm(r.commandId, tag, other)).rejects.toThrow(/Only the admin who requested/);
-    expect((await cmd(r.commandId)).status).toBe("awaiting_confirm");
-    expect(fakeState.commands).toHaveLength(0);
-  });
-
-  it("refuses a wrong phrase and lets the right one through afterwards", async () => {
-    const id = await bound();
-    const r = await request(id, "lock");
-    const tag = (await getDevice(t, id))!.assetTag;
-    await expect(confirm(r.commandId, tag.toLowerCase())).rejects.toThrow(/does not match/);
-    await expect(confirm(r.commandId, "yes")).rejects.toThrow(/does not match/);
-    await confirm(r.commandId, tag);
+    const tag = await tagOf(id);
+    await expect(request(id, "lock", undefined, { ...admin, via: undefined }, tag)).rejects.toThrow(/portal/);
+    await expect(request(id, "lock", undefined, admin, "nope")).rejects.toThrow(/asset tag/);
+    const r: any = await request(id, "lock", undefined, admin, tag);
     await settle();
     expect((await cmd(r.commandId)).status).toBe("done");
+    expect(fakeState.commands).toMatchObject([{ type: "lock" }]);
   });
 
-  it("refuses after the 2 minute window, and list shows it as expired", async () => {
+  it("destructive: nothing is sent before approval, and approval triggers the provider", async () => {
     const id = await bound();
-    const r = await request(id, "reboot");
-    const tag = (await getDevice(t, id))!.assetTag;
-    vi.setSystemTime(r.confirmDeadline + 1);
-    await expect(confirm(r.commandId, tag)).rejects.toThrow(/expired/);
-    const list = await t.query(internal.mdm.commands.list, { actor: admin, args: { deviceId: id } });
-    expect(list.items[0].status).toBe("expired");
+    const tag = await tagOf(id);
+    await expect(request(id, "clear_app_data", { packageNames: ["a.b"] }, admin, tag)).rejects.toThrow(/CLEAR_APP_DATA/);
+    const r: any = await request(id, "clear_app_data", { packageNames: ["a.b"] }, admin, `CLEAR_APP_DATA ${tag}`);
+    expect(r).toMatchObject({ status: "awaiting_approval" });
+    expect(Math.abs(r.approvalDeadline - Date.now() - 60 * 60 * 1000)).toBeLessThan(50);
+    await settle();
     expect(fakeState.commands).toHaveLength(0);
-    expect(await t.mutation(internal.mdm.commands.expireStale, {})).toBe(1);
-    expect((await cmd(r.commandId)).status).toBe("expired");
+    await approve(r.commandId, tag);
+    await settle();
+    expect((await cmd(r.commandId)).status).toBe("done");
+    expect(fakeState.commands).toMatchObject([{ type: "clear_app_data" }]);
   });
 
-  it("confirms exactly at the deadline", async () => {
+  it("marks the command failed when the provider throws", async () => {
     const id = await bound();
-    const r = await request(id, "reboot");
-    vi.setSystemTime(r.confirmDeadline);
-    await confirm(r.commandId, (await getDevice(t, id))!.assetTag);
-  });
-
-  it("cancel stops a pending request and a cancelled one cannot be confirmed", async () => {
-    const id = await bound();
-    const r = await request(id, "reboot");
-    await t.mutation(internal.mdm.commands.cancel, { actor: admin, args: { commandId: r.commandId } });
-    await expect(confirm(r.commandId, (await getDevice(t, id))!.assetTag)).rejects.toThrow(/cancelled/);
-    expect((await dump(t)).auditLog.map((a: any) => a.action)).toContain("mdm.command.cancel");
-  });
-
-  it("marks the command failed when the provider throws, without leaking more than the message", async () => {
-    const id = await bound();
-    const r = await request(id, "reboot");
+    const r: any = await request(id, "reboot", undefined, admin, await tagOf(id));
     fakeState.failNext = "provider exploded";
-    await confirm(r.commandId, (await getDevice(t, id))!.assetTag);
     await settle();
     expect(await cmd(r.commandId)).toMatchObject({ status: "failed", error: "provider exploded" });
   });
 
-  it("validates type, device, params and reason", async () => {
+  it("cancel stops a pending approval and a cancelled one cannot be approved", async () => {
     const id = await bound();
-    await expect(request(id, "policy_change")).rejects.toThrow(/mdm.policies.update/);
-    await expect(request(id, "clear_app_data", {})).rejects.toThrow(/packageNames/);
-    await expect(request(id, "wipe", {})).rejects.toThrow(/afterStatus/);
-    await expect(t.mutation(internal.mdm.commands.request, { actor: admin, args: { deviceId: id, type: "lock", reason: "  " } })).rejects.toThrow(/reason/);
+    const tag = await tagOf(id);
+    const r: any = await request(id, "clear_app_data", { packageNames: ["a.b"] }, admin, `CLEAR_APP_DATA ${tag}`);
+    await t.mutation(internal.mdm.commands.cancel, { actor: admin, args: { commandId: r.commandId } });
+    await expect(approve(r.commandId, tag)).rejects.toThrow(/cancelled/);
+    expect((await dump(t)).auditLog.map((a: any) => a.action)).toContain("mdm.command.cancel");
+  });
+
+  it("validates type, device, params, reason and provider support", async () => {
+    const id = await bound();
+    const tag = await tagOf(id);
+    await expect(request(id, "policy_change", undefined, admin, tag)).rejects.toThrow(/agent.policy/);
+    await expect(request(id, "ring")).rejects.toThrow(/not supported by the fake provider/);
+    await expect(request(id, "clear_app_data", {}, admin, `CLEAR_APP_DATA ${tag}`)).rejects.toThrow(/packageNames/);
+    await expect(request(id, "wipe", {}, admin, `WIPE ${tag}`)).rejects.toThrow(/afterStatus/);
+    await expect(t.mutation(internal.mdm.commands.request, { actor: admin, args: { deviceId: id, type: "lock", reason: "  ", phrase: tag } })).rejects.toThrow(/reason/);
     const unenrolled = await mkDevice(t);
     await expect(request(unenrolled, "lock")).rejects.toThrow(/not enrolled/);
     const retired = await mkDevice(t, { mdmDeviceName: "x", mdmProvider: "fake", status: "retired", retiredAt: 1 });
@@ -137,33 +131,35 @@ describe("wipe", () => {
 
   it("refuses a device that reported in the last 10 minutes", async () => {
     const id = await withSnapshot(recent(), { serial: "S" });
-    await expect(request(id, "wipe", { afterStatus: "retired" })).rejects.toThrow(/last 10 minutes/);
+    await expect(request(id, "wipe", { afterStatus: "retired" }, admin, `WIPE ${await tagOf(id)}`)).rejects.toThrow(/last 10 minutes/);
   });
 
   it("allows it with storeClosedOrLost, on a lost device, or when the device has been quiet", async () => {
     const id = await withSnapshot(recent());
-    expect((await request(id, "wipe", { afterStatus: "in_stock", storeClosedOrLost: true })).confirmPhrase).toMatch(/^WIPE ML-/);
+    const w = (id: any, p: any) => tagOf(id).then((tag) => request(id, "wipe", p, admin, `WIPE ${tag}`));
+    expect((await w(id, { afterStatus: "in_stock", storeClosedOrLost: true })).status).toBe("awaiting_approval");
     const lost = await withSnapshot(recent(), { status: "lost", serial: "S2", mdmDeviceName: "enterprises/fake/devices/t2" });
-    await request(lost, "wipe", { afterStatus: "retired" });
+    await w(lost, { afterStatus: "retired" });
     vi.setSystemTime(Date.now() + 11 * 60 * 1000);
     const quiet = await mkDevice(t, { serial: "S3", mdmDeviceName: "enterprises/fake/devices/t3", mdmProvider: "fake" });
-    await request(quiet, "wipe", { afterStatus: "retired" });
+    await w(quiet, { afterStatus: "retired" });
   });
 
-  it("re-checks the guard at confirm time", async () => {
+  it("re-checks the guard at approval time", async () => {
     const id = await withSnapshot(Date.now() - 11 * 60 * 1000);
-    const r = await request(id, "wipe", { afterStatus: "retired" });
+    const tag = await tagOf(id);
+    const r: any = await request(id, "wipe", { afterStatus: "retired" }, admin, `WIPE ${tag}`);
     await t.mutation(internal.mdm.sync.ingest, { provider: "fake", device: { name: NAME, serial: "S", apps: [], nonCompliance: [], lastStatusReportAt: Date.now() } });
-    await expect(confirm(r.commandId, r.confirmPhrase)).rejects.toThrow(/last 10 minutes/);
+    await expect(approve(r.commandId, tag)).rejects.toThrow(/last 10 minutes/);
   });
 
-  it("needs the WIPE phrase, then wipes and sets the device status to afterStatus", async () => {
+  it("needs the WIPE phrase, then wipes after approval and sets the device status to afterStatus", async () => {
     const id = await withSnapshot(Date.now() - 60 * 60 * 1000);
-    const tag = (await getDevice(t, id))!.assetTag;
-    const r = await request(id, "wipe", { afterStatus: "retired" });
-    expect(r.confirmPhrase).toBe(`WIPE ${tag}`);
-    await expect(confirm(r.commandId, tag)).rejects.toThrow(/does not match/);
-    await confirm(r.commandId, r.confirmPhrase);
+    const tag = await tagOf(id);
+    await expect(request(id, "wipe", { afterStatus: "retired" }, admin, tag)).rejects.toThrow(/WIPE ML-/);
+    const r: any = await request(id, "wipe", { afterStatus: "retired" }, admin, `WIPE ${tag}`);
+    await expect(approve(r.commandId, `WIPE ${tag}`)).rejects.toThrow(/asset tag/);
+    await approve(r.commandId, tag);
     await settle();
     expect(fakeState.wipes).toHaveLength(1);
     expect(fakeState.devices.has(NAME)).toBe(false);
@@ -176,8 +172,7 @@ describe("wipe", () => {
 
   it("afterStatus in_stock keeps the device active", async () => {
     const id = await withSnapshot(Date.now() - 60 * 60 * 1000);
-    const r = await request(id, "wipe", { afterStatus: "in_stock" });
-    await confirm(r.commandId, r.confirmPhrase);
+    await requestAndApprove(id, "wipe", { afterStatus: "in_stock" });
     await settle();
     const d = (await getDevice(t, id))!;
     expect(d.status).toBe("in_stock");
@@ -186,9 +181,10 @@ describe("wipe", () => {
 
   it("a failed wipe leaves the device status alone", async () => {
     const id = await withSnapshot(Date.now() - 60 * 60 * 1000);
-    const r = await request(id, "wipe", { afterStatus: "retired" });
+    const tag = await tagOf(id);
+    const r: any = await request(id, "wipe", { afterStatus: "retired" }, admin, `WIPE ${tag}`);
     fakeState.failNext = "nope";
-    await confirm(r.commandId, r.confirmPhrase);
+    await approve(r.commandId, tag);
     await settle();
     expect((await getDevice(t, id))!.status).toBe("deployed");
     expect((await cmd(r.commandId)).status).toBe("failed");
@@ -202,21 +198,20 @@ describe("wipe revert", () => {
       provider: "fake",
       device: { name: NAME, serial: "S", apps: [], nonCompliance: [], lastStatusReportAt: Date.now() - 3600_000 },
     });
-    const r = await request(id, "wipe", { afterStatus: "retired" });
-    await confirm(r.commandId, r.confirmPhrase);
+    const commandId = await requestAndApprove(id, "wipe", { afterStatus: "retired" });
     await settle();
     const wiped = (await getDevice(t, id))!;
     expect(wiped.status).toBe("retired");
     expect(wiped.mdmDeviceName).toBeUndefined();
-    const c = await cmd(r.commandId);
+    const c = await cmd(commandId);
     expect(c.params).toMatchObject({ prevStatus: "deployed", prevMdmDeviceName: NAME });
     // The wipe call may return no operation id; give it one so the COMMAND notification can match.
-    await t.run((ctx) => ctx.db.patch(r.commandId, { providerOperation: "operations/wipe1" }));
+    await t.run((ctx) => ctx.db.patch(commandId, { providerOperation: "operations/wipe1" }));
     await t.mutation(internal.mdm.commands.onOperation, { operation: "operations/wipe1", done: true, error: "wipe failed" });
     const d = (await getDevice(t, id))!;
     expect(d).toMatchObject({ status: "deployed", mdmDeviceName: NAME });
     expect(d.retiredAt).toBeUndefined();
-    expect((await cmd(r.commandId)).status).toBe("failed");
+    expect((await cmd(commandId)).status).toBe("failed");
     expect((await dump(t)).auditLog.map((a: any) => a.action)).toContain("mdm.command.wipe.reverted");
   });
 });
@@ -224,8 +219,7 @@ describe("wipe revert", () => {
 describe("COMMAND notifications", () => {
   it("an operation error flips a done command to failed", async () => {
     const id = await bound();
-    const r = await request(id, "lock");
-    await confirm(r.commandId, (await getDevice(t, id))!.assetTag);
+    const r: any = await request(id, "lock", undefined, admin, await tagOf(id));
     await settle();
     const op = (await cmd(r.commandId)).providerOperation;
     await t.mutation(internal.mdm.commands.onOperation, { operation: op, done: true, error: "device offline" });

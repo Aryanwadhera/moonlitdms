@@ -1,5 +1,6 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
+import { agentTables } from "./agent/schema";
 import { mdmTables } from "./mdm/schema";
 import {
   vClaimStatus,
@@ -55,7 +56,7 @@ export default defineSchema({
     notes: v.optional(v.string()),
 
     // MDM link (Phase 2). Engine-agnostic.
-    mdmProvider: v.optional(v.string()), // "amapi" | "fake" | later others
+    mdmProvider: v.optional(v.string()), // "agent" | "amapi" | "fake"
     mdmDeviceName: v.optional(v.string()),
     mdmPolicyKey: v.optional(v.string()),
 
@@ -225,4 +226,5 @@ export default defineSchema({
     .index("by_actor", ["actorSub", "at"]),
 
   ...mdmTables,
+  ...agentTables,
 });

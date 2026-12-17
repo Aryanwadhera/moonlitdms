@@ -108,3 +108,33 @@ export async function hmacHex(value: string): Promise<string> {
   const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(value)));
   return Array.from(sig, (b) => b.toString(16).padStart(2, "0")).join("");
 }
+
+// Keyed HMAC-SHA256 (hex) with a named env key (base64, 32 bytes). Used for API-key secrets (DMS_APIKEY_HMAC_KEY).
+export async function hmacHexWithEnv(envName: string, value: string): Promise<string> {
+  const raw = process.env[envName];
+  if (!raw) fail("INTERNAL", "Server is not configured");
+  let bytes: Uint8Array;
+  try {
+    bytes = b64decode(raw);
+  } catch {
+    fail("INTERNAL", "Server is not configured");
+  }
+  if (bytes.length !== 32) fail("INTERNAL", "Server is not configured");
+  const key = await crypto.subtle.importKey("raw", bytes as BufferSource, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(value)));
+  return Array.from(sig, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+
+export async function sha256Hex(data: string | Uint8Array): Promise<string> {
+  const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+  return toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes as BufferSource)));
+}
+
+export function timingSafeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}

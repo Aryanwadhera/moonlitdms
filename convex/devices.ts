@@ -51,7 +51,7 @@ const patchFields = {
 
 const vCreate = v.object(createFields);
 
-const normSerial = (s: string) => s.replace(/\s+/g, "").toUpperCase();
+export const normSerial = (s: string) => s.replace(/\s+/g, "").toUpperCase();
 
 // IMEIs are stored and compared as digits only.
 function normImei(s: string): string {
@@ -102,7 +102,7 @@ async function assertLocation(ctx: QueryCtx, id: Id<"deviceLocations">) {
   if (!loc || loc.archivedAt) fail("NOT_FOUND", "Location not found");
 }
 
-async function nextAssetTag(ctx: MutationCtx): Promise<string> {
+export async function nextAssetTag(ctx: MutationCtx): Promise<string> {
   const row = await ctx.db.query("counters").withIndex("by_name", (q) => q.eq("name", "assetTag")).first();
   let n = 1;
   if (row) {

@@ -1,55 +1,52 @@
 import { v } from "convex/values";
+import { paginationOptsValidator } from "convex/server";
 import { internal } from "../_generated/api";
-import type { Doc } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import { internalAction, internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "../_generated/server";
-import { vActor } from "../lib/actor";
+import { activateCatalogVersion, discardCatalogVersion } from "../agent/catalogCore";
+import { applyPolicyAssign, applyPolicyProposal } from "../agent/policyCore";
+import { activeAgentFor, revokeAgentsFor } from "../agent/util";
+import { vActor, type Actor } from "../lib/actor";
 import { audit } from "../lib/audit";
 import { fail } from "../lib/errors";
-import { LIMITS } from "../shared";
+import { ADMIN_ROLES, LIMITS } from "../shared";
+import {
+  APPROVAL_WINDOW_MS,
+  BREAK_GLASS_HOLD_MS,
+  DELIVERY_TTL_MS,
+  SAFE_DELIVERY_TTL_MS,
+  WIPE_RECENT_MS,
+  requestPhrase,
+  specOf,
+  type CommandType,
+  type ProviderId,
+} from "./catalog";
 import { getProvider, providerName, type CommandParams, type ProviderCommandType } from "./provider";
-import { vMdmCommandType } from "./schema";
+import { vCommandStatus, vMdmCommandType, type CommandStatus } from "./schema";
 import { requireConnected, safeError } from "./util";
 
-export const CONFIRM_WINDOW_MS = 2 * 60 * 1000;
-export const WIPE_RECENT_MS = 10 * 60 * 1000;
+export { WIPE_RECENT_MS } from "./catalog";
+export const APPROVAL_WINDOW = APPROVAL_WINDOW_MS;
 
 const STR = LIMITS.shortText;
-
 type StoredParams = Record<string, unknown>;
+type Cmd = Doc<"mdmCommands">;
 
-function str(x: unknown, name: string, required = false): string | undefined {
-  if (x === undefined || x === null || x === "") {
-    if (required) fail("VALIDATION", `params.${name} is required`);
-    return undefined;
-  }
-  if (typeof x !== "string" || x.length > STR) fail("VALIDATION", `params.${name} must be text up to ${STR} characters`);
-  return x;
+// ---------- helpers ----------
+
+function requirePortal(actor: Actor, what: string) {
+  if (actor.via !== "portal") fail("FORBIDDEN", `${what} is only available from the MyMoonlit portal`);
 }
 
-/** Allowlist the params per command type so nothing unexpected is stored or sent to the provider. */
-export function sanitizeParams(type: Doc<"mdmCommands">["type"], raw: unknown): StoredParams | undefined {
-  const p = (raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
-  if (type === "wipe") {
-    const afterStatus = p.afterStatus;
-    if (afterStatus !== "retired" && afterStatus !== "in_stock") fail("VALIDATION", "params.afterStatus must be retired or in_stock");
-    return { afterStatus, storeClosedOrLost: p.storeClosedOrLost === true };
-  }
-  if (type === "start_lost_mode") {
-    const out: StoredParams = {};
-    for (const k of ["message", "phoneNumber", "organization"] as const) {
-      const s = str(p[k], k);
-      if (s) out[k] = s;
-    }
-    return out;
-  }
-  if (type === "clear_app_data") {
-    const pk = p.packageNames;
-    if (!Array.isArray(pk) || pk.length === 0 || pk.length > 20 || pk.some((x) => typeof x !== "string" || x.length === 0 || x.length > STR)) {
-      fail("VALIDATION", "params.packageNames must be 1 to 20 package names");
-    }
-    return { packageNames: pk };
-  }
-  return undefined;
+function requireAdminRole(actor: Actor) {
+  if (!ADMIN_ROLES.some((r) => r === actor.role)) fail("FORBIDDEN", "Admin access required");
+}
+
+/** "awaiting_approval" past its deadline and undelivered commands past their delivery deadline read as expired at once; the cron persists it. */
+export function effectiveStatus(c: Cmd, now: number): CommandStatus {
+  if (c.status === "awaiting_approval" && c.approvalDeadline !== undefined && now > c.approvalDeadline) return "expired";
+  if ((c.status === "pending" || c.status === "approved") && c.expiresAt !== undefined && now > c.expiresAt) return "expired";
+  return c.status;
 }
 
 async function wipeGuard(ctx: QueryCtx | MutationCtx, device: Doc<"devices">, params: StoredParams | undefined) {
@@ -63,146 +60,335 @@ async function wipeGuard(ctx: QueryCtx | MutationCtx, device: Doc<"devices">, pa
   }
 }
 
-const effectiveStatus = (c: Doc<"mdmCommands">, now: number) =>
-  c.status === "awaiting_confirm" && now > c.confirmDeadline ? ("expired" as const) : c.status;
+/** Which provider executes for this device. Throws CONFLICT when the device is not enrolled anywhere. */
+async function resolveProvider(ctx: QueryCtx | MutationCtx, device: Doc<"devices">): Promise<ProviderId> {
+  if (!device.mdmDeviceName || !device.mdmProvider) fail("CONFLICT", "This device is not enrolled in MDM");
+  if (device.mdmProvider === "agent") {
+    if (!(await activeAgentFor(ctx, device._id))) fail("CONFLICT", "This device is not enrolled in MDM");
+    return "agent";
+  }
+  if (device.mdmProvider !== providerName()) fail("CONFLICT", "This device is not enrolled in MDM");
+  await requireConnected(ctx);
+  return providerName();
+}
+
+async function resolveAppParams(ctx: QueryCtx | MutationCtx, p: StoredParams): Promise<StoredParams> {
+  const appId = ctx.db.normalizeId("agentApps", p.appId as string);
+  const app = appId ? await ctx.db.get(appId) : null;
+  if (!app) fail("NOT_FOUND", "App is not in the Moonlit catalog");
+  const versions = (await ctx.db.query("agentAppVersions").withIndex("by_app", (q) => q.eq("appId", app._id)).collect()).filter((x) => x.status === "active");
+  let ver: Doc<"agentAppVersions"> | undefined;
+  if (p.versionCode !== undefined) ver = versions.find((x) => x.versionCode === p.versionCode);
+  else ver = versions.filter((x) => x.channel === "stable").sort((a, b) => b.versionCode - a.versionCode)[0];
+  if (!ver) fail("NOT_FOUND", p.versionCode !== undefined ? "That version is not in the catalog" : "This app has no stable release. Pass versionCode");
+  return { appId: app._id, versionCode: ver.versionCode, packageName: app.packageName };
+}
+
+function deliveryExpiry(tier: string, now: number) {
+  return now + (tier === "safe" ? SAFE_DELIVERY_TTL_MS : DELIVERY_TTL_MS);
+}
+
+async function sweepDevice(ctx: MutationCtx, deviceId: Id<"devices">, now: number) {
+  const rows = await ctx.db.query("mdmCommands").withIndex("by_device", (q) => q.eq("deviceId", deviceId)).order("desc").take(30);
+  for (const c of rows) await expireIfStale(ctx, c, now);
+}
+
+async function expireIfStale(ctx: MutationCtx, c: Cmd, now: number) {
+  if (effectiveStatus(c, now) !== "expired" || c.status === "expired") return false;
+  await ctx.db.patch(c._id, { status: "expired" });
+  if (c.type === "catalog_publish") await discardCatalogVersion(ctx, c);
+  return true;
+}
+
+const scheduleExecute = (ctx: MutationCtx, commandId: Id<"mdmCommands">) => ctx.scheduler.runAfter(0, internal.mdm.commands.execute, { commandId });
+
+// ---------- request ----------
 
 export const request = internalMutation({
   args: {
     actor: vActor,
-    args: v.object({ deviceId: v.id("devices"), type: vMdmCommandType, reason: v.string(), params: v.optional(v.any()) }),
+    args: v.object({
+      deviceId: v.id("devices"),
+      type: vMdmCommandType,
+      reason: v.string(),
+      params: v.optional(v.any()),
+      phrase: v.optional(v.string()),
+    }),
   },
   handler: async (ctx, { actor, args }) => {
-    await requireConnected(ctx);
-    if (args.type === "policy_change") fail("VALIDATION", "Policy changes go through mdm.policies.update");
+    requireAdminRole(actor);
+    const type = args.type as CommandType;
+    const spec = specOf(type);
+    if (spec.internal) fail("VALIDATION", "Policy changes go through agent.policy.propose and agent.policy.assign, and catalog changes through agent.catalog.*");
     const device = await ctx.db.get(args.deviceId);
     if (!device) fail("NOT_FOUND", "Device not found");
     if (device.status === "retired" || device.retiredAt !== undefined) fail("CONFLICT", "A retired device cannot be commanded");
-    if (!device.mdmDeviceName || device.mdmProvider !== providerName()) fail("CONFLICT", "This device is not enrolled in MDM");
+    const provider = await resolveProvider(ctx, device);
+    if (!spec.providers.includes(provider)) fail("VALIDATION", `${type} is not supported by the ${provider} provider`);
     const reason = args.reason.trim();
     if (!reason || reason.length > STR) fail("VALIDATION", `A reason (up to ${STR} characters) is required`);
-    const params = sanitizeParams(args.type, args.params);
-    if (args.type === "wipe") await wipeGuard(ctx, device, params);
+
+    // Who and where: protective and destructive commands come from the portal only.
+    if (spec.tier === "protective" || spec.tier === "destructive") requirePortal(actor, `A ${spec.tier} command`);
+    // The typed phrase. An API key (standard tier) never types one; the portal always does.
+    const expected = requestPhrase(type, device.assetTag);
+    const needsPhrase = expected !== undefined && !(spec.tier === "standard" && actor.via === "apikey");
+    if (needsPhrase && args.phrase !== expected) {
+      fail("VALIDATION", spec.phrase === "typeAndAssetTag" ? `Type "${expected}" to confirm` : "Type the device asset tag to confirm");
+    }
+
+    let params = spec.sanitize(args.params);
+    if (type === "install_app" || type === "update_app") params = await resolveAppParams(ctx, params!);
+    if (type === "wipe") await wipeGuard(ctx, device, params);
 
     const now = Date.now();
-    // Sweep this device's stale requests so the history shows them as expired.
-    const open = await ctx.db.query("mdmCommands").withIndex("by_device", (q) => q.eq("deviceId", args.deviceId)).order("desc").take(20);
-    for (const c of open) if (c.status === "awaiting_confirm" && now > c.confirmDeadline) await ctx.db.patch(c._id, { status: "expired" });
+    await sweepDevice(ctx, device._id, now);
+    if (spec.tier === "destructive") {
+      const open = await ctx.db.query("mdmCommands").withIndex("by_device", (q) => q.eq("deviceId", device._id)).order("desc").take(30);
+      if (open.some((c) => c.type === type && (c.status === "awaiting_approval" || c.status === "approved"))) {
+        fail("CONFLICT", `A ${type} request is already open for this device`);
+      }
+    }
 
-    const confirmPhrase = args.type === "wipe" ? `WIPE ${device.assetTag}` : device.assetTag;
-    const confirmDeadline = now + CONFIRM_WINDOW_MS;
+    const destructive = spec.tier === "destructive";
     const commandId = await ctx.db.insert("mdmCommands", {
-      deviceId: args.deviceId,
-      type: args.type,
+      deviceId: device._id,
+      type,
+      tier: spec.tier,
       reason,
       params,
       requestedBySub: actor.sub,
       requestedByName: actor.name,
+      requestedByRole: actor.role,
       requestedAt: now,
-      confirmDeadline,
-      status: "awaiting_confirm",
+      via: actor.via,
+      status: destructive ? "awaiting_approval" : "pending",
+      ...(destructive ? { approvalDeadline: now + APPROVAL_WINDOW_MS } : { expiresAt: deliveryExpiry(spec.tier, now) }),
     });
     await audit(ctx, {
       actor,
       action: "mdm.command.request",
       targetType: "mdmCommand",
       targetId: commandId,
-      deviceId: args.deviceId,
-      meta: { type: args.type, reason, paramKeys: Object.keys(params ?? {}) },
+      deviceId: device._id,
+      meta: { type, tier: spec.tier, provider, reason, via: actor.via ?? null, paramKeys: Object.keys(params ?? {}) },
     });
-    return { commandId, confirmDeadline, confirmPhrase };
+    if (!destructive && provider !== "agent") await scheduleExecute(ctx, commandId);
+    return destructive
+      ? { commandId, status: "awaiting_approval" as const, approvalDeadline: now + APPROVAL_WINDOW_MS }
+      : { commandId, status: "pending" as const };
   },
 });
 
-export const confirm = internalMutation({
-  args: { actor: vActor, args: v.object({ commandId: v.id("mdmCommands"), phrase: v.string() }) },
+// ---------- approve / reject / cancel ----------
+
+export const approve = internalMutation({
+  args: { actor: vActor, args: v.object({ commandId: v.id("mdmCommands"), phrase: v.string(), selfApproveReason: v.optional(v.string()) }) },
   handler: async (ctx, { actor, args }) => {
-    await requireConnected(ctx);
+    requirePortal(actor, "Approving a command");
+    requireAdminRole(actor);
     const c = await ctx.db.get(args.commandId);
     if (!c) fail("NOT_FOUND", "Command not found");
-    if (c.requestedBySub !== actor.sub) fail("FORBIDDEN", "Only the admin who requested this command can confirm it");
-    if (c.status !== "awaiting_confirm") fail("CONFLICT", `This command is ${effectiveStatus(c, Date.now())}, not awaiting confirmation`);
-    if (Date.now() > c.confirmDeadline) fail("CONFLICT", "The confirmation window (2 minutes) has expired. Request the command again");
-    const device = await ctx.db.get(c.deviceId);
-    if (!device) fail("NOT_FOUND", "Device not found");
-    const phrase = c.type === "wipe" ? `WIPE ${device.assetTag}` : device.assetTag;
-    if (args.phrase !== phrase) fail("VALIDATION", "The confirmation phrase does not match");
-    if (device.status === "retired" || !device.mdmDeviceName) fail("CONFLICT", "This device is no longer enrolled");
-    if (c.type === "wipe") await wipeGuard(ctx, device, c.params as StoredParams | undefined);
+    const now = Date.now();
+    const eff = effectiveStatus(c, now);
+    if (c.status !== "awaiting_approval") fail("CONFLICT", `This command is ${eff}, not awaiting approval`);
+    if (eff === "expired") fail("CONFLICT", "The approval window (60 minutes) has expired. Request the command again");
 
-    await ctx.db.patch(c._id, { status: "pending", confirmedAt: Date.now() });
-    await audit(ctx, {
-      actor,
-      action: "mdm.command.confirm",
-      targetType: "mdmCommand",
-      targetId: c._id,
-      deviceId: c.deviceId,
-      meta: { type: c.type },
+    const device = c.deviceId ? await ctx.db.get(c.deviceId) : null;
+    if (c.deviceId && !device) fail("NOT_FOUND", "Device not found");
+    const phrase = device ? device.assetTag : c.targetKey;
+    if (!phrase || args.phrase !== phrase) fail("VALIDATION", device ? "Type the device asset tag to approve" : `Type "${phrase}" to approve`);
+
+    const self = actor.sub === c.requestedBySub;
+    let selfReason: string | undefined;
+    if (self) {
+      // Break-glass: only the founder-owner while no other active admin exists, after a hold, with a second reason.
+      if (c.requestedByRole !== "staff_owner" || actor.role !== "staff_owner" || actor.soleAdmin !== true) {
+        fail("FORBIDDEN", "A different admin or owner must approve this request");
+      }
+      const waitMs = c.requestedAt + BREAK_GLASS_HOLD_MS - now;
+      if (waitMs > 0) fail("FORBIDDEN", `Self-approval opens ${Math.ceil(waitMs / 60000)} minute(s) after the request`);
+      selfReason = args.selfApproveReason?.trim();
+      if (!selfReason || selfReason.length > STR) fail("VALIDATION", `A reason for self-approval (up to ${STR} characters) is required`);
+    }
+
+    if (device) {
+      if (device.status === "retired" || device.retiredAt !== undefined || !device.mdmDeviceName) fail("CONFLICT", "This device is no longer enrolled");
+      if (c.type === "wipe") await wipeGuard(ctx, device, c.params as StoredParams | undefined);
+    }
+
+    const isInline = c.type === "catalog_publish" || (c.type === "policy_change" && !c.deviceId);
+    await ctx.db.patch(c._id, {
+      status: "approved",
+      approvedBySub: actor.sub,
+      approvedByName: actor.name,
+      approvedAt: now,
+      selfApproved: self,
+      selfApproveReason: selfReason,
+      expiresAt: deliveryExpiry("destructive", now),
     });
-    await ctx.scheduler.runAfter(0, internal.mdm.commands.execute, { commandId: c._id });
-    return { commandId: c._id, status: "pending" as const };
+    await audit(ctx, { actor, action: "mdm.command.approve", targetType: "mdmCommand", targetId: c._id, deviceId: c.deviceId, meta: { type: c.type, self } });
+    if (self) {
+      await audit(ctx, {
+        actor,
+        action: "approval.self",
+        targetType: "mdmCommand",
+        targetId: c._id,
+        deviceId: c.deviceId,
+        meta: { type: c.type, heldMinutes: Math.floor((now - c.requestedAt) / 60000), reason: selfReason },
+      });
+    }
+
+    // Commands the server completes itself.
+    if (isInline) {
+      if (c.type === "catalog_publish") await activateCatalogVersion(ctx, c, actor);
+      else await applyPolicyProposal(ctx, c, actor);
+      await ctx.db.patch(c._id, { status: "done", doneAt: now });
+      return { commandId: c._id, status: "done" as const };
+    }
+    if (c.type === "policy_change") await applyPolicyAssign(ctx, c);
+    if (device && device.mdmProvider !== "agent") await scheduleExecute(ctx, c._id);
+    return { commandId: c._id, status: "approved" as const };
   },
 });
 
+export const reject = internalMutation({
+  args: { actor: vActor, args: v.object({ commandId: v.id("mdmCommands"), reason: v.string() }) },
+  handler: async (ctx, { actor, args }) => {
+    requirePortal(actor, "Rejecting a command");
+    requireAdminRole(actor);
+    const c = await ctx.db.get(args.commandId);
+    if (!c) fail("NOT_FOUND", "Command not found");
+    const now = Date.now();
+    const eff = effectiveStatus(c, now);
+    if (c.status !== "awaiting_approval" || eff === "expired") fail("CONFLICT", `This command is ${eff}, not awaiting approval`);
+    const reason = args.reason.trim();
+    if (!reason || reason.length > STR) fail("VALIDATION", `A reason (up to ${STR} characters) is required`);
+    await ctx.db.patch(c._id, { status: "rejected", rejectedBySub: actor.sub, rejectedByName: actor.name, rejectedAt: now, rejectReason: reason });
+    if (c.type === "catalog_publish") await discardCatalogVersion(ctx, c);
+    await audit(ctx, { actor, action: "mdm.command.reject", targetType: "mdmCommand", targetId: c._id, deviceId: c.deviceId, meta: { type: c.type, reason } });
+    return { commandId: c._id, status: "rejected" as const };
+  },
+});
+
+// The requester or any admin may cancel, until the device has the command.
 export const cancel = internalMutation({
   args: { actor: vActor, args: v.object({ commandId: v.id("mdmCommands") }) },
   handler: async (ctx, { actor, args }) => {
-    await requireConnected(ctx);
+    requireAdminRole(actor);
     const c = await ctx.db.get(args.commandId);
     if (!c) fail("NOT_FOUND", "Command not found");
-    if (c.status !== "awaiting_confirm") fail("CONFLICT", `This command is ${effectiveStatus(c, Date.now())} and cannot be cancelled`);
+    const eff = effectiveStatus(c, Date.now());
+    if (eff !== c.status || (c.status !== "awaiting_approval" && c.status !== "approved" && c.status !== "pending")) {
+      fail("CONFLICT", `This command is ${eff} and cannot be cancelled`);
+    }
     await ctx.db.patch(c._id, { status: "cancelled" });
+    if (c.type === "catalog_publish") await discardCatalogVersion(ctx, c);
     await audit(ctx, { actor, action: "mdm.command.cancel", targetType: "mdmCommand", targetId: c._id, deviceId: c.deviceId, meta: { type: c.type } });
     return { commandId: c._id, status: "cancelled" as const };
   },
 });
 
+// ---------- reads ----------
+
+function view(c: Cmd, now: number) {
+  return {
+    _id: c._id,
+    deviceId: c.deviceId,
+    targetKey: c.targetKey,
+    type: c.type,
+    tier: c.tier,
+    reason: c.reason,
+    // A policy body can be large: the list shows the policy key and the changed keys only.
+    params: c.type === "policy_change" ? omitBody(c.params) : c.params,
+    status: effectiveStatus(c, now),
+    via: c.via,
+    requestedBySub: c.requestedBySub,
+    requestedByName: c.requestedByName,
+    requestedAt: c.requestedAt,
+    approvalDeadline: c.approvalDeadline,
+    approvedBySub: c.approvedBySub,
+    approvedByName: c.approvedByName,
+    approvedAt: c.approvedAt,
+    selfApproved: c.selfApproved,
+    selfApproveReason: c.selfApproveReason,
+    rejectedBySub: c.rejectedBySub,
+    rejectedByName: c.rejectedByName,
+    rejectedAt: c.rejectedAt,
+    rejectReason: c.rejectReason,
+    expiresAt: c.expiresAt,
+    doneAt: c.doneAt,
+    result: c.result,
+    error: c.error,
+  };
+}
+
+function omitBody(p: unknown) {
+  const { body: _body, ...rest } = (p ?? {}) as Record<string, unknown>;
+  return rest;
+}
+
 export const list = internalQuery({
-  args: { actor: vActor, args: v.object({ deviceId: v.id("devices") }) },
+  args: {
+    actor: vActor,
+    args: v.object({ deviceId: v.optional(v.id("devices")), status: v.optional(vCommandStatus), cursor: v.optional(v.string()) }),
+  },
   handler: async (ctx, { args }) => {
-    await requireConnected(ctx);
     const now = Date.now();
-    const rows = await ctx.db.query("mdmCommands").withIndex("by_device", (q) => q.eq("deviceId", args.deviceId)).order("desc").take(50);
-    return {
-      items: rows.map((c) => ({
-        _id: c._id,
-        type: c.type,
-        reason: c.reason,
-        params: c.params,
-        status: effectiveStatus(c, now),
-        requestedBySub: c.requestedBySub,
-        requestedByName: c.requestedByName,
-        requestedAt: c.requestedAt,
-        confirmDeadline: c.confirmDeadline,
-        confirmedAt: c.confirmedAt,
-        doneAt: c.doneAt,
-        error: c.error,
-      })),
-    };
+    const q = args.deviceId
+      ? ctx.db.query("mdmCommands").withIndex("by_device", (x) => x.eq("deviceId", args.deviceId))
+      : ctx.db.query("mdmCommands").withIndex("by_requested");
+    const page = await q.order("desc").paginate({ numItems: 50, cursor: args.cursor ?? null });
+    let items = page.page.map((c) => view(c, now));
+    if (args.status) items = items.filter((i) => i.status === args.status);
+    return { items, cursor: page.isDone ? undefined : page.continueCursor };
   },
 });
 
-/** Cron-friendly: marks unconfirmed requests past their deadline as expired. */
+export const approvalsPending = internalQuery({
+  args: { actor: vActor, args: v.object({}) },
+  handler: async (ctx) => {
+    const now = Date.now();
+    const rows = await ctx.db.query("mdmCommands").withIndex("by_status", (q) => q.eq("status", "awaiting_approval")).take(200);
+    const items = [];
+    for (const c of rows) {
+      if (effectiveStatus(c, now) !== "awaiting_approval") continue;
+      const d = c.deviceId ? await ctx.db.get(c.deviceId) : null;
+      items.push({
+        ...view(c, now),
+        device: d ? { _id: d._id, assetTag: d.assetTag, name: d.name } : undefined,
+        selfApprovableAt: c.requestedAt + BREAK_GLASS_HOLD_MS, // earliest break-glass time (only when the requester is the sole admin)
+      });
+    }
+    items.sort((a, b) => a.requestedAt - b.requestedAt);
+    return { items };
+  },
+});
+
+// ---------- cron ----------
+
+/** Persists expiry for stale approval requests and for approved or pending commands the device never took. */
 export const expireStale = internalMutation({
   args: {},
   handler: async (ctx) => {
-    const rows = await ctx.db.query("mdmCommands").withIndex("by_status", (q) => q.eq("status", "awaiting_confirm")).take(200);
     const now = Date.now();
     let n = 0;
-    for (const c of rows) {
-      if (now > c.confirmDeadline) {
-        await ctx.db.patch(c._id, { status: "expired" });
-        n += 1;
-      }
+    for (const status of ["awaiting_approval", "approved", "pending"] as const) {
+      const rows = await ctx.db.query("mdmCommands").withIndex("by_status", (q) => q.eq("status", status)).take(200);
+      for (const c of rows) if (await expireIfStale(ctx, c, now)) n += 1;
     }
     return n;
   },
 });
 
+// ---------- execution through the provider (amapi, fake) ----------
+
 export const loadForExecute = internalQuery({
   args: { commandId: v.id("mdmCommands") },
   handler: async (ctx, a) => {
     const c = await ctx.db.get(a.commandId);
-    if (!c || c.status !== "pending" || c.providerOperation) return null;
+    // Only approved (destructive) or pending (the rest) commands run, and only once.
+    if (!c || (c.status !== "pending" && c.status !== "approved") || c.providerOperation || !c.deviceId) return null;
     const d = await ctx.db.get(c.deviceId);
     if (!d?.mdmDeviceName) return null;
     return { type: c.type, params: c.params as StoredParams | undefined, reason: c.reason, deviceName: d.mdmDeviceName };
@@ -213,43 +399,71 @@ export const finish = internalMutation({
   args: { commandId: v.id("mdmCommands"), ok: v.boolean(), operation: v.optional(v.string()), error: v.optional(v.string()) },
   handler: async (ctx, a) => {
     const c = await ctx.db.get(a.commandId);
-    if (!c || c.status !== "pending") return;
-    const now = Date.now();
-    await ctx.db.patch(c._id, {
-      status: a.ok ? "done" : "failed",
-      providerOperation: a.operation,
-      error: a.error,
-      doneAt: now,
-    });
-    const meta: Record<string, unknown> = { type: c.type, ok: a.ok };
-    if (a.ok && c.type === "wipe") {
+    if (!c) return;
+    await completeCommand(ctx, c, { ok: a.ok, operation: a.operation, error: a.error });
+  },
+});
+
+/** Shared by the provider path (finish) and the agent path (ack, wipe settle). A command finishes once. */
+export async function completeCommand(
+  ctx: MutationCtx,
+  c: Cmd,
+  o: { ok: boolean; operation?: string; error?: string; result?: unknown },
+) {
+  if (c.status !== "pending" && c.status !== "approved" && c.status !== "received" && c.status !== "running") return;
+  const now = Date.now();
+  await ctx.db.patch(c._id, {
+    status: o.ok ? "done" : "failed",
+    providerOperation: o.operation,
+    error: o.error?.slice(0, 300),
+    result: o.result,
+    doneAt: now,
+  });
+  const meta: Record<string, unknown> = { type: c.type, ok: o.ok };
+  const deviceId = c.deviceId;
+  if (o.ok && deviceId) {
+    if (c.type === "wipe") {
       const afterStatus = (c.params as StoredParams).afterStatus as "retired" | "in_stock";
       // Remember the previous state so a later COMMAND failure (onOperation) can revert the retire/unbind.
-      const before = await ctx.db.get(c.deviceId);
+      const before = await ctx.db.get(deviceId);
       if (before) {
         await ctx.db.patch(c._id, {
           params: { ...(c.params as StoredParams), prevStatus: before.status, prevMdmDeviceName: before.mdmDeviceName ?? null },
         });
       }
       // The provider device is gone after a wipe: drop the stale binding so a re-enrollment binds cleanly.
-      await ctx.db.patch(c.deviceId, {
+      await ctx.db.patch(deviceId, {
         status: afterStatus,
         mdmDeviceName: undefined,
         ...(afterStatus === "retired" ? { retiredAt: now } : {}),
         updatedAt: now,
       });
+      await revokeAgentsFor(ctx, deviceId, now);
       meta.afterStatus = afterStatus;
+    } else if (c.type === "release") {
+      await ctx.db.patch(deviceId, { mdmProvider: undefined, mdmDeviceName: undefined, mdmPolicyKey: undefined, updatedAt: now });
+      await revokeAgentsFor(ctx, deviceId, now);
+    } else if (c.type === "locate") {
+      const r = (o.result ?? {}) as { lat?: unknown; lng?: unknown; accuracyM?: unknown };
+      if (typeof r.lat === "number" && typeof r.lng === "number" && Number.isFinite(r.lat) && Number.isFinite(r.lng)) {
+        const snap = await ctx.db.query("mdmSnapshots").withIndex("by_device", (q) => q.eq("deviceId", deviceId)).first();
+        if (snap) {
+          await ctx.db.patch(snap._id, {
+            location: { lat: r.lat, lng: r.lng, accuracyM: typeof r.accuracyM === "number" ? r.accuracyM : undefined, at: now },
+          });
+        }
+      }
     }
-    await audit(ctx, { actor: "system", action: "mdm.command.result", targetType: "mdmCommand", targetId: c._id, deviceId: c.deviceId, meta });
-  },
-});
+  }
+  await audit(ctx, { actor: "system", action: "mdm.command.result", targetType: "mdmCommand", targetId: c._id, deviceId, meta });
+}
 
-// Scheduled by confirm. Calls the provider. For AMAPI, "done" means the provider accepted the command;
+// Scheduled when a non-agent command becomes pending or approved. For AMAPI, "done" means the provider accepted it;
 // a later COMMAND Pub/Sub notification (onOperation) can still flip it to failed.
 export const execute = internalAction({
   args: { commandId: v.id("mdmCommands") },
   handler: async (ctx, a) => {
-    const job: { type: Doc<"mdmCommands">["type"]; params?: StoredParams; reason: string; deviceName: string } | null = await ctx.runQuery(
+    const job: { type: Cmd["type"]; params?: StoredParams; reason: string; deviceName: string } | null = await ctx.runQuery(
       internal.mdm.commands.loadForExecute,
       { commandId: a.commandId },
     );
@@ -273,10 +487,10 @@ export const execute = internalAction({
 
 // A wipe that was marked done already retired/unbound the device. If the provider later reports failure, put the
 // device back as it was, unless it was changed since (status no longer afterStatus, or re-bound to something).
-async function revertWipe(ctx: MutationCtx, c: Doc<"mdmCommands">) {
+async function revertWipe(ctx: MutationCtx, c: Cmd) {
   const p = (c.params ?? {}) as StoredParams;
   const prevStatus = p.prevStatus as Doc<"devices">["status"] | undefined;
-  if (!prevStatus) return;
+  if (!prevStatus || !c.deviceId) return;
   const d = await ctx.db.get(c.deviceId);
   if (!d || d.status !== p.afterStatus || d.mdmDeviceName) return;
   const prevName = typeof p.prevMdmDeviceName === "string" ? p.prevMdmDeviceName : undefined;
@@ -318,3 +532,4 @@ export const onOperation = internalMutation({
     }
   },
 });
+

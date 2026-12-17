@@ -16,7 +16,9 @@ export const cleanupExpired = internalMutation({
     for (const n of nonces) await ctx.db.delete(n._id);
     const tickets = await ctx.db.query("fileTickets").withIndex("by_expires", (q) => q.lt("expiresAt", now)).take(BATCH);
     for (const t of tickets) await ctx.db.delete(t._id);
-    return { nonces: nonces.length, tickets: tickets.length };
+    const rates = await ctx.db.query("apiKeyRates").withIndex("by_window", (q) => q.lt("windowStart", now - 10 * 60 * 1000)).take(BATCH);
+    for (const r of rates) await ctx.db.delete(r._id);
+    return { nonces: nonces.length, tickets: tickets.length, rates: rates.length };
   },
 });
 
@@ -63,5 +65,6 @@ crons.interval("cleanup expired nonces and tickets", { hours: 1 }, internal.cron
 crons.daily("purge deleted files", { hourUTC: 3, minuteUTC: 0 }, internal.crons.purgeDeletedFiles);
 crons.daily("expire insurance", { hourUTC: 3, minuteUTC: 30 }, internal.crons.expireInsurance);
 crons.interval("mdm reconcile", { minutes: 15 }, internal.mdm.sync.reconcile, {});
+crons.interval("agent settle wipes", { minutes: 5 }, internal.agent.core.settleWipes, {});
 crons.interval("mdm expire commands", { minutes: 10 }, internal.mdm.commands.expireStale, {});
 export default crons;

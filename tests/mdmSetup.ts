@@ -7,8 +7,9 @@ import { resetFake } from "../convex/mdm/fake";
 
 export const modules = import.meta.glob("../convex/**/*.ts");
 
-export const admin: Actor = { sub: "sub_admin1", name: "Admin One", role: "staff_admin" };
-export const other: Actor = { sub: "sub_admin2", name: "Admin Two", role: "staff_owner" };
+// Both come from the portal (via: "portal"), like a real MyMoonlit token.
+export const admin: Actor = { sub: "sub_admin1", name: "Admin One", role: "staff_admin", via: "portal" };
+export const other: Actor = { sub: "sub_admin2", name: "Admin Two", role: "staff_owner", via: "portal" };
 
 export function setup() {
   resetFake();
@@ -57,3 +58,23 @@ export const dump = (t: T) =>
     }
     return out;
   });
+
+/** A device registered with the agent provider (row in agentDevices, bound through mdmDeviceName). */
+export async function mkAgentDevice(t: T, o: Partial<Record<string, any>> = {}) {
+  const deviceId = await mkDevice(t, o);
+  const agentDeviceId = await t.run(async (ctx) => {
+    const id = await ctx.db.insert("agentDevices", {
+      deviceId,
+      publicKeyJwk: { kty: "EC", crv: "P-256", x: "x", y: "y" },
+      kid: `k${deviceId}`,
+      thumbprint: `k${deviceId}`,
+      registeredAt: Date.now(),
+      lastSeenAt: Date.now(),
+      policyKey: "passport-kiosk-agent-v1",
+    });
+    await ctx.db.patch(deviceId, { mdmProvider: "agent", mdmDeviceName: id });
+    return id;
+  });
+  const assetTag = (await getDevice(t, deviceId))!.assetTag;
+  return { deviceId, agentDeviceId, assetTag };
+}

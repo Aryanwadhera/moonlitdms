@@ -17,7 +17,9 @@ export const mdmOps: OpRegistry = {
   "mdm.unmatched.list": { kind: "query", ref: internal.mdm.status.unmatchedList },
   "mdm.unmatched.resolve": { kind: "mutation", ref: internal.mdm.status.unmatchedResolve },
   "mdm.command.request": { kind: "mutation", ref: internal.mdm.commands.request },
-  "mdm.command.confirm": { kind: "mutation", ref: internal.mdm.commands.confirm },
+  "mdm.command.approve": { kind: "mutation", ref: internal.mdm.commands.approve },
+  "mdm.command.reject": { kind: "mutation", ref: internal.mdm.commands.reject },
   "mdm.command.cancel": { kind: "mutation", ref: internal.mdm.commands.cancel },
   "mdm.command.list": { kind: "query", ref: internal.mdm.commands.list },
+  "mdm.approvals.pending": { kind: "query", ref: internal.mdm.commands.approvalsPending },
 };

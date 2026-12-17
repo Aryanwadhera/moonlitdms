@@ -48,7 +48,7 @@ describe("connect", () => {
     const id = await mkDevice(t);
     await expect(t.action(internal.mdm.enroll.create, { actor: admin, args: { deviceId: id, policyKey: "passport-kiosk-v1" } })).rejects.toThrow(/not connected/);
     await expect(t.query(internal.mdm.status.snapshotGet, { actor: admin, args: { deviceId: id } })).rejects.toThrow(/not connected/);
-    await expect(t.query(internal.mdm.status.unmatchedList, { actor: admin, args: {} })).rejects.toThrow(/not connected/);
+    // unmatched.list needs no provider connection (agent registrations land there too)
   });
 });
 
