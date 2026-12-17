@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Moonlit Agent</string>
+    <string name="fgs_special_use_reason">Keeps the tablet connected to Moonlit device management: heartbeat, commands and policy.</string>
+</resources>

@@ -1,0 +1,233 @@
+package company.moonlit.agent.sync
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.BatteryManager
+import android.os.IBinder
+import android.os.PowerManager
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import company.moonlit.agent.R
+import company.moonlit.agent.graph
+import company.moonlit.agent.kiosk.CornerOverlay
+import company.moonlit.agent.kiosk.HomeActivity
+import company.moonlit.agent.kiosk.SupportSession
+import company.moonlit.agent.net.UnauthorizedException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.TimeUnit
+import kotlin.random.Random
+
+/** Exponential backoff with jitter. */
+class Backoff(private val baseMs: Long = 5_000, private val maxMs: Long = 5 * 60_000L) {
+    private var attempt = 0
+    fun next(): Long {
+        val exp = minOf(maxMs, baseMs shl minOf(attempt, 10))
+        attempt++
+        return exp / 2 + Random.nextLong(exp / 2 + 1)
+    }
+
+    fun reset() {
+        attempt = 0
+    }
+}
+
+/**
+ * Foreground service (type specialUse, minimal notification) that keeps the device synced:
+ * heartbeat every heartbeatSeconds, command polling every pollSeconds while the screen is on or charging.
+ * START_STICKY plus a WorkManager watchdog bring it back after process death.
+ */
+class AgentService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+    private var main: Job? = null
+    private var overlay: CornerOverlay? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        scheduleWatchdog(this)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startInForeground()
+        if (intent?.action == ACTION_STOP) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_SYNC) wake.trySend(Unit)
+        if (main?.isActive != true) main = scope.launch { run() }
+        return START_STICKY
+    }
+
+    private fun startInForeground() {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Moonlit Agent", NotificationManager.IMPORTANCE_MIN))
+        val n: Notification = NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle("Moonlit Agent")
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .build()
+        ServiceCompat.startForeground(this, NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+    }
+
+    private suspend fun run() {
+        val g = graph
+        val store = g.store
+        val engine = SyncEngine(applicationContext)
+
+        // 1. Enrollment (provisioning leaves the token in the store; EnrollActivity can also do it).
+        val enrollBackoff = Backoff()
+        while (scope.isActive && !store.isEnrolled) {
+            if (store.pendingEnrollToken != null) {
+                try {
+                    engine.ensureEnrolled()
+                } catch (e: Exception) {
+                    delay(enrollBackoff.next())
+                }
+            } else {
+                delay(5_000)
+            }
+        }
+        if (store.unmanaged) {
+            onUnmanaged()
+            return
+        }
+
+        g.dpm.grantSelfPermissions()
+        scope.launch { engine.commandWorker() }
+        scope.launch { housekeeping() }
+        scope.launch { pollLoop(engine) }
+        heartbeatLoop(engine)
+    }
+
+    private suspend fun heartbeatLoop(engine: SyncEngine) {
+        val store = graph.store
+        val backoff = Backoff()
+        while (scope.isActive) {
+            var waitMs: Long
+            try {
+                engine.heartbeat()
+                backoff.reset()
+                waitMs = store.heartbeatSeconds * 1000L
+            } catch (e: UnauthorizedException) {
+                onUnmanaged()
+                return
+            } catch (e: Exception) {
+                Log.w(TAG, "heartbeat failed: ${e.javaClass.simpleName}")
+                store.recordError("heartbeat.failed")
+                waitMs = backoff.next()
+            }
+            // A sync request (sync_now, support screen) cuts the wait short.
+            withTimeoutOrNull(waitMs) { wake.receive() }
+        }
+    }
+
+    private suspend fun pollLoop(engine: SyncEngine) {
+        val store = graph.store
+        val backoff = Backoff(baseMs = 3_000, maxMs = 60_000)
+        while (scope.isActive) {
+            var waitMs = store.pollSeconds * 1000L
+            if (screenOnOrCharging()) {
+                try {
+                    engine.poll()
+                    backoff.reset()
+                } catch (e: UnauthorizedException) {
+                    onUnmanaged()
+                    return
+                } catch (e: Exception) {
+                    waitMs = backoff.next()
+                }
+            }
+            delay(waitMs)
+        }
+    }
+
+    /** Support-session expiry and the hidden corner-tap overlay. */
+    private suspend fun housekeeping() {
+        val g = graph
+        while (scope.isActive) {
+            if (g.store.supportUntil != 0L && g.store.supportUntil <= System.currentTimeMillis()) {
+                withContext(Dispatchers.Main) { SupportSession.end(applicationContext) }
+            }
+            withContext(Dispatchers.Main) {
+                val want = g.policy()?.kiosk?.pkg != null && !g.store.lostMode && !g.store.unmanaged
+                if (want) {
+                    if (overlay == null) overlay = CornerOverlay(applicationContext)
+                    overlay?.show()
+                } else {
+                    overlay?.hide()
+                }
+            }
+            delay(10_000)
+        }
+    }
+
+    private fun screenOnOrCharging(): Boolean {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        return pm.isInteractive || bm.isCharging
+    }
+
+    private fun onUnmanaged() {
+        runCatching {
+            startActivity(Intent(this, HomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+        }
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        overlay?.hide()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val TAG = "AgentService"
+        private const val CHANNEL = "agent_service"
+        private const val NOTIF_ID = 1
+        const val ACTION_SYNC = "company.moonlit.agent.SYNC"
+        const val ACTION_STOP = "company.moonlit.agent.STOP"
+
+        fun start(ctx: Context, action: String? = null) {
+            try {
+                val i = Intent(ctx, AgentService::class.java).setAction(action)
+                ctx.startForegroundService(i)
+            } catch (e: Exception) {
+                // Background-start restrictions; the WorkManager watchdog will retry.
+                Log.w(TAG, "could not start service: ${e.javaClass.simpleName}")
+            }
+        }
+
+        fun requestSync(ctx: Context) = start(ctx, ACTION_SYNC)
+
+        fun stop(ctx: Context) {
+            ctx.stopService(Intent(ctx, AgentService::class.java))
+        }
+
+        fun scheduleWatchdog(ctx: Context) {
+            val req = PeriodicWorkRequestBuilder<WatchdogWorker>(15, TimeUnit.MINUTES).build()
+            WorkManager.getInstance(ctx).enqueueUniquePeriodicWork("agent-watchdog", ExistingPeriodicWorkPolicy.KEEP, req)
+        }
+    }
+}

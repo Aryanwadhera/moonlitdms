@@ -1,0 +1,210 @@
+package company.moonlit.agent.commands
+
+import android.app.admin.DevicePolicyManager
+import android.content.Context
+import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.MediaPlayer
+import android.media.RingtoneManager
+import company.moonlit.agent.graph
+import company.moonlit.agent.kiosk.HomeActivity
+import company.moonlit.agent.kiosk.Kiosk
+import company.moonlit.agent.kiosk.LostActivity
+import company.moonlit.agent.kiosk.MessageActivity
+import company.moonlit.agent.sync.AgentService
+import company.moonlit.agent.sync.SyncEngine
+import company.moonlit.agent.telemetry.LocationHelper
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+import kotlin.coroutines.resume
+
+/** Implements every command in docs/AGENT.md section 8. */
+class DeviceCommandExecutor(
+    private val ctx: Context,
+    private val engine: SyncEngine,
+    private val installer: AppInstaller,
+) : CommandExecutor {
+    private val g = ctx.graph
+    private val dpm get() = g.dpm.dpm
+    private val admin get() = g.dpm.admin
+    private val location = LocationHelper(ctx)
+
+    override suspend fun execute(cmd: Command): Outcome {
+        if (!g.dpm.isOwner) return Outcome.failed("not device owner")
+        return when (cmd.type) {
+            "sync_now", "refresh_telemetry" -> {
+                engine.heartbeat()
+                Outcome.done()
+            }
+            "ring" -> ring(cmd.params.optInt("seconds", 10).coerceIn(1, 60))
+            "show_message" -> showMessage(cmd.params.optString("text"))
+            "locate" -> locate()
+            "reboot" -> Outcome.done(afterAck = {
+                delay(1500)
+                dpm.reboot(admin)
+            })
+            "restart_kiosk_app" -> restartKiosk()
+            "install_app", "update_app" -> installApp(cmd.params)
+            "lock" -> {
+                dpm.lockNow()
+                Outcome.done()
+            }
+            "start_lost_mode" -> startLost(cmd.params)
+            "stop_lost_mode" -> stopLost()
+            "clear_app_data" -> clearAppData(cmd.params.optString("package"))
+            "uninstall_app" -> uninstallApp(cmd.params.optString("package"))
+            "reset_unlock_pin", "policy_change" -> {
+                // The new PIN hash (and any other change) travels in the policy.
+                val p = engine.syncPolicy(force = true)
+                Outcome.done(JSONObject().put("policyVersion", g.store.policyVersionApplied).put("hasPin", p?.adminUnlockPinHash != null))
+            }
+            "wipe" -> wipe(cmd)
+            "release" -> release()
+            else -> Outcome.failed("unknown command type: ${cmd.type.take(40)}")
+        }
+    }
+
+    private suspend fun ring(seconds: Int): Outcome {
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val stream = AudioManager.STREAM_ALARM
+        val previous = am.getStreamVolume(stream)
+        runCatching { am.setStreamVolume(stream, am.getStreamMaxVolume(stream), 0) }
+        val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM) ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+        val mp = MediaPlayer()
+        try {
+            mp.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+            mp.setDataSource(ctx, uri)
+            mp.isLooping = true
+            mp.prepare()
+            mp.start()
+            delay(seconds * 1000L)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return Outcome.failed("ring failed: ${e.javaClass.simpleName}")
+        } finally {
+            runCatching { mp.stop() }
+            mp.release()
+            runCatching { am.setStreamVolume(stream, previous, 0) }
+        }
+        return Outcome.done(JSONObject().put("seconds", seconds))
+    }
+
+    private fun showMessage(text: String): Outcome {
+        if (text.isBlank()) return Outcome.failed("text required")
+        ctx.startActivity(
+            Intent(ctx, MessageActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra(MessageActivity.EXTRA_TEXT, text.take(300)),
+            Kiosk.lockTaskOptions(),
+        )
+        return Outcome.done()
+    }
+
+    private suspend fun locate(): Outcome {
+        val l = location.best() ?: return Outcome.failed("no location fix available")
+        return Outcome.done(JSONObject().put("lat", l.latitude).put("lng", l.longitude).put("accuracyM", l.accuracy.toDouble()))
+    }
+
+    private suspend fun restartKiosk(): Outcome {
+        val pkg = g.policy()?.kiosk?.pkg ?: return Outcome.failed("no kiosk package in policy")
+        // Hiding then unhiding a package force-stops it and ends its lock-task root; HOME then relaunches it in lock task.
+        runCatching { (ctx.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).killBackgroundProcesses(pkg) }
+        dpm.setApplicationHidden(admin, pkg, true)
+        delay(800)
+        dpm.setApplicationHidden(admin, pkg, false)
+        delay(500)
+        ctx.startActivity(Intent(ctx, HomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+        return Outcome.done()
+    }
+
+    private suspend fun installApp(p: JSONObject): Outcome {
+        val appId = p.optString("appId")
+        val versionCode = p.optLong("versionCode", 0)
+        if (appId.isEmpty() || versionCode <= 0) return Outcome.failed("appId and versionCode required")
+        // The server only resolves catalog entries; anything else comes back 404 and is refused here.
+        val release = g.client.appRelease(appId, versionCode)
+        val r = installer.install(release)
+        return r.fold(
+            onSuccess = {
+                g.store.catalogPackages = g.store.catalogPackages + release.packageName
+                Outcome.done(JSONObject().put("packageName", release.packageName).put("versionCode", release.versionCode))
+            },
+            onFailure = { Outcome.failed(it.message ?: "install failed") },
+        )
+    }
+
+    private suspend fun startLost(p: JSONObject): Outcome {
+        val s = g.store
+        s.lostMessage = p.optString("message").take(300).ifEmpty { null }
+        s.lostPhone = p.optString("phone").take(40).ifEmpty { null }
+        s.lostMode = true
+        s.lastLostLocationAt = 0 // next heartbeat reports a location, then every 5 minutes
+        ctx.startActivity(Intent(ctx, LostActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), Kiosk.lockTaskOptions())
+        AgentService.requestSync(ctx)
+        return Outcome.done()
+    }
+
+    private fun stopLost(): Outcome {
+        val s = g.store
+        s.lostMode = false
+        s.lostMessage = null
+        s.lostPhone = null
+        ctx.startActivity(Intent(ctx, HomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+        return Outcome.done()
+    }
+
+    private suspend fun clearAppData(pkg: String): Outcome {
+        if (pkg.isEmpty()) return Outcome.failed("package required")
+        if (pkg == ctx.packageName) return Outcome.failed("refusing to clear agent data")
+        val ok = withTimeoutOrNull(30_000) {
+            suspendCancellableCoroutine<Boolean> { cont ->
+                dpm.clearApplicationUserData(admin, pkg, ctx.mainExecutor) { _, success -> if (cont.isActive) cont.resume(success) }
+            }
+        }
+        return if (ok == true) Outcome.done() else Outcome.failed("clear data failed")
+    }
+
+    private suspend fun uninstallApp(pkg: String): Outcome {
+        if (pkg.isEmpty()) return Outcome.failed("package required")
+        if (pkg == ctx.packageName) return Outcome.failed("refusing to uninstall the agent")
+        return installer.uninstall(pkg).fold({ Outcome.done() }, { Outcome.failed(it.message ?: "uninstall failed") })
+    }
+
+    private suspend fun wipe(cmd: Command): Outcome {
+        // The server must know we are about to wipe, because after this we go silent. Do not wipe unless it does.
+        var acked = false
+        for (i in 0 until 3) {
+            if (g.client.ack(cmd.id, "running", null, null)) {
+                acked = true
+                break
+            }
+            delay(2000)
+        }
+        if (!acked) return Outcome.failed("could not acknowledge running before wipe; not wiping")
+        var flags = 0 // WIPE_RESET_PROTECTION_DATA stays off by default
+        if (cmd.params.optBoolean("wipeExternal", false)) flags = flags or DevicePolicyManager.WIPE_EXTERNAL_STORAGE
+        if (cmd.params.optBoolean("wipeResetProtection", false)) flags = flags or DevicePolicyManager.WIPE_RESET_PROTECTION_DATA
+        dpm.wipeData(flags)
+        // Normally never reached.
+        return Outcome.done()
+    }
+
+    /** release: clear restrictions, stop lock task, clearDeviceOwnerApp, then (after the ack) uninstall ourselves. */
+    private fun release(): Outcome {
+        g.applier.clearAll() // also empties the lock-task allowlist, which ends lock task
+        dpm.clearDeviceOwnerApp(ctx.packageName)
+        return Outcome.done(afterAck = {
+            g.store.clearAll()
+            g.store.lostMode = false
+            g.key.delete()
+            // We are no longer device owner, so the system asks the user to confirm the uninstall.
+            // Run it outside the service scope, which AgentService.stop() cancels.
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { installer.uninstall(ctx.packageName) }
+            AgentService.stop(ctx)
+        })
+    }
+}

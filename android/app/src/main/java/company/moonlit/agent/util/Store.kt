@@ -1,0 +1,151 @@
+package company.moonlit.agent.util
+
+import android.content.Context
+import android.content.SharedPreferences
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Minimal string store so the logic that persists state can be unit-tested without Android. */
+interface KvStore {
+    fun getString(key: String): String?
+    fun putString(key: String, value: String?)
+}
+
+class MemoryKv : KvStore {
+    private val m = HashMap<String, String>()
+    override fun getString(key: String): String? = m[key]
+    override fun putString(key: String, value: String?) {
+        if (value == null) m.remove(key) else m[key] = value
+    }
+}
+
+class PrefsKv(private val prefs: SharedPreferences) : KvStore {
+    override fun getString(key: String): String? = prefs.getString(key, null)
+    override fun putString(key: String, value: String?) {
+        prefs.edit().apply { if (value == null) remove(key) else putString(key, value) }.apply()
+    }
+}
+
+/**
+ * Persistent agent state. Lives in app-private SharedPreferences; the manifest sets
+ * allowBackup=false and data-extraction rules exclude everything, so it never leaves the device.
+ * It holds no secrets (the device private key is in the Keystore).
+ */
+class AgentStore(private val kv: KvStore) {
+    constructor(ctx: Context) : this(PrefsKv(ctx.applicationContext.getSharedPreferences("agent_state", Context.MODE_PRIVATE)))
+
+    var dmsUrl: String?
+        get() = kv.getString("dmsUrl")
+        set(v) = kv.putString("dmsUrl", v)
+    var agentDeviceId: String?
+        get() = kv.getString("agentDeviceId")
+        set(v) = kv.putString("agentDeviceId", v)
+    var assetTag: String?
+        get() = kv.getString("assetTag")
+        set(v) = kv.putString("assetTag", v)
+
+    var pendingDmsUrl: String?
+        get() = kv.getString("pendingDmsUrl")
+        set(v) = kv.putString("pendingDmsUrl", v)
+    var pendingEnrollToken: String?
+        get() = kv.getString("pendingEnrollToken")
+        set(v) = kv.putString("pendingEnrollToken", v)
+
+    var unmanaged: Boolean
+        get() = kv.getString("unmanaged") == "1"
+        set(v) = kv.putString("unmanaged", if (v) "1" else null)
+
+    var pollSeconds: Int
+        get() = kv.getString("pollSeconds")?.toIntOrNull() ?: 15
+        set(v) = kv.putString("pollSeconds", v.toString())
+    var heartbeatSeconds: Int
+        get() = kv.getString("heartbeatSeconds")?.toIntOrNull() ?: 60
+        set(v) = kv.putString("heartbeatSeconds", v.toString())
+
+    var serverOffsetMs: Long
+        get() = kv.getString("serverOffsetMs")?.toLongOrNull() ?: 0L
+        set(v) = kv.putString("serverOffsetMs", v.toString())
+
+    var policyJson: String?
+        get() = kv.getString("policyJson")
+        set(v) = kv.putString("policyJson", v)
+    var policyVersion: Long
+        get() = kv.getString("policyVersion")?.toLongOrNull() ?: 0L
+        set(v) = kv.putString("policyVersion", v.toString())
+    var policyVersionApplied: Long
+        get() = kv.getString("policyVersionApplied")?.toLongOrNull() ?: -1L
+        set(v) = kv.putString("policyVersionApplied", v.toString())
+    var appliedRestrictions: Set<String>
+        get() = jsonStrings(kv.getString("appliedRestrictions")).toSet()
+        set(v) = kv.putString("appliedRestrictions", JSONArray(v.toList()).toString())
+
+    var lostMessage: String?
+        get() = kv.getString("lostMessage")
+        set(v) = kv.putString("lostMessage", v)
+    var lostPhone: String?
+        get() = kv.getString("lostPhone")
+        set(v) = kv.putString("lostPhone", v)
+    var lostMode: Boolean
+        get() = kv.getString("lostMode") == "1"
+        set(v) = kv.putString("lostMode", if (v) "1" else null)
+    var lastLostLocationAt: Long
+        get() = kv.getString("lastLostLocationAt")?.toLongOrNull() ?: 0L
+        set(v) = kv.putString("lastLostLocationAt", v.toString())
+
+    var supportUntil: Long
+        get() = kv.getString("supportUntil")?.toLongOrNull() ?: 0L
+        set(v) = kv.putString("supportUntil", v.toString())
+    var pinFailures: Int
+        get() = kv.getString("pinFailures")?.toIntOrNull() ?: 0
+        set(v) = kv.putString("pinFailures", v.toString())
+    var pinLockedUntil: Long
+        get() = kv.getString("pinLockedUntil")?.toLongOrNull() ?: 0L
+        set(v) = kv.putString("pinLockedUntil", v.toString())
+
+    var lastHeartbeatAt: Long
+        get() = kv.getString("lastHeartbeatAt")?.toLongOrNull() ?: 0L
+        set(v) = kv.putString("lastHeartbeatAt", v.toString())
+    var lastKioskForegroundAt: Long
+        get() = kv.getString("lastKioskForegroundAt")?.toLongOrNull() ?: 0L
+        set(v) = kv.putString("lastKioskForegroundAt", v.toString())
+
+    /** Package names of catalog apps this agent resolved or installed (reported in telemetry). */
+    var catalogPackages: Set<String>
+        get() = jsonStrings(kv.getString("catalogPackages")).toSet()
+        set(v) = kv.putString("catalogPackages", JSONArray(v.toList()).toString())
+
+    /** Recent error codes: [{code, at}], newest last, capped. */
+    fun recordError(code: String, at: Long = System.currentTimeMillis()) {
+        val arr = runCatching { JSONArray(kv.getString("errors") ?: "[]") }.getOrDefault(JSONArray())
+        arr.put(JSONObject().put("code", code).put("at", at))
+        val trimmed = JSONArray()
+        for (i in maxOf(0, arr.length() - 20) until arr.length()) trimmed.put(arr.get(i))
+        kv.putString("errors", trimmed.toString())
+    }
+
+    fun takeErrors(): JSONArray {
+        val arr = runCatching { JSONArray(kv.getString("errors") ?: "[]") }.getOrDefault(JSONArray())
+        kv.putString("errors", null)
+        return arr
+    }
+
+    val isEnrolled: Boolean get() = !agentDeviceId.isNullOrEmpty() && !dmsUrl.isNullOrEmpty()
+
+    fun clearAll() {
+        listOf(
+            "dmsUrl", "agentDeviceId", "assetTag", "pendingDmsUrl", "pendingEnrollToken", "policyJson",
+            "policyVersion", "policyVersionApplied", "appliedRestrictions", "lostMode", "lostMessage", "lostPhone",
+            "supportUntil", "catalogPackages", "errors",
+        ).forEach { kv.putString(it, null) }
+    }
+
+    val kvStore: KvStore get() = kv
+
+    private fun jsonStrings(s: String?): List<String> {
+        if (s.isNullOrEmpty()) return emptyList()
+        return runCatching {
+            val a = JSONArray(s)
+            (0 until a.length()).map { a.getString(it) }
+        }.getOrDefault(emptyList())
+    }
+}
