@@ -31,6 +31,7 @@ object Enroller {
         s.dmsUrl = pinned
         s.agentDeviceId = r.agentDeviceId
         s.assetTag = r.assetTag
+        s.deviceName = r.deviceName
         s.pollSeconds = r.pollSeconds
         s.heartbeatSeconds = r.heartbeatSeconds
         s.revoked = false

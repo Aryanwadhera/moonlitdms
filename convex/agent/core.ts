@@ -5,6 +5,7 @@ import { audit } from "../lib/audit";
 import { hmacHex } from "../lib/crypto";
 import { fail } from "../lib/errors";
 import { completeCommand, effectiveStatus } from "../mdm/commands";
+import { commandLabel } from "../mdm/catalog";
 import { normMac } from "../mdm/util";
 import { DEVICE_PURPOSES } from "../shared";
 import { nextAssetTag, normSerial } from "../devices";
@@ -247,17 +248,44 @@ export const register = internalMutation({
 
 async function deliverable(ctx: QueryCtx, ad: Doc<"agentDevices">) {
   const now = Date.now();
-  const rows = await ctx.db.query("mdmCommands").withIndex("by_device", (q) => q.eq("deviceId", ad.deviceId)).order("desc").take(100);
-  return rows
+  const all = await ctx.db.query("mdmCommands").withIndex("by_device", (q) => q.eq("deviceId", ad.deviceId)).order("desc").take(100);
+  const rows = all
     .filter((c) => (c.status === "approved" || c.status === "pending") && effectiveStatus(c, now) === c.status)
-    .sort((x, y) => (x.approvedAt ?? x.requestedAt) - (y.approvedAt ?? y.requestedAt) || x._creationTime - y._creationTime)
-    .map((c) => ({
+    .sort((x, y) => (x.approvedAt ?? x.requestedAt) - (y.approvedAt ?? y.requestedAt) || x._creationTime - y._creationTime);
+  const out = [];
+  for (const c of rows) {
+    out.push({
       id: c._id as string,
       type: c.type,
+      label: commandLabel(c.type, c.type === "install_app" || c.type === "update_app" ? await appVersionFor(ctx, c.params) : undefined),
       params: c.params ?? {},
+      ...(c.requestedByName ? { requestedByName: c.requestedByName } : {}),
       issuedAt: c.approvedAt ?? c.requestedAt,
       expiresAt: c.expiresAt ?? now + 60_000,
-    }));
+    });
+  }
+  return out;
+}
+
+/** The catalog version an install_app / update_app refers to (its versionCode, else the stable release). */
+async function appVersionFor(ctx: QueryCtx, params: unknown) {
+  const p = (params ?? {}) as { appId?: string; versionCode?: number };
+  const appId = p.appId ? ctx.db.normalizeId("agentApps", p.appId) : null;
+  if (!appId) return undefined;
+  const all = await ctx.db.query("agentAppVersions").withIndex("by_app", (q) => q.eq("appId", appId)).collect();
+  const active = all.filter((x) => x.status === "active");
+  const ver = p.versionCode !== undefined ? active.find((x) => x.versionCode === p.versionCode) : active.filter((x) => x.channel === "stable").sort((a, b) => b.versionCode - a.versionCode)[0];
+  return ver ? { packageName: ver.packageName, versionName: ver.versionName } : undefined;
+}
+
+/** The stable, active catalog version of a package (the kiosk app), if any. */
+async function stableAppFor(ctx: QueryCtx, packageName: string | undefined) {
+  if (!packageName) return undefined;
+  const app = await ctx.db.query("agentApps").withIndex("by_package", (q) => q.eq("packageName", packageName)).first();
+  if (!app) return undefined;
+  const all = await ctx.db.query("agentAppVersions").withIndex("by_app", (q) => q.eq("appId", app._id)).collect();
+  const ver = all.filter((x) => x.status === "active" && x.channel === "stable").sort((a, b) => b.versionCode - a.versionCode)[0];
+  return ver ? { appId: app._id as string, packageName: ver.packageName, versionCode: ver.versionCode, versionName: ver.versionName } : undefined;
 }
 
 async function liveAgent(ctx: QueryCtx, id: Id<"agentDevices">) {
@@ -281,7 +309,13 @@ export const policyFor = internalQuery({
     const p = await ctx.db.query("agentPolicies").withIndex("by_key", (q) => q.eq("key", key)).first();
     if (!p) fail("NOT_FOUND", "Policy not found");
     // The version changes whenever the policy or this device's support PIN changes, so the agent refetches.
-    return { version: effectiveVersion(p.version, ad), policy: stripPin(p.body), ...(ad.supportPin ? { supportPin: ad.supportPin } : {}) };
+    const kioskApp = await stableAppFor(ctx, (p.body as { kiosk?: { package?: string } } | undefined)?.kiosk?.package);
+    return {
+      version: effectiveVersion(p.version, ad),
+      policy: stripPin(p.body),
+      ...(ad.supportPin ? { supportPin: ad.supportPin } : {}),
+      ...(kioskApp ? { kioskApp } : {}),
+    };
   },
 });
 
@@ -393,6 +427,7 @@ export const heartbeat = internalMutation({
       kioskForeground: t.kiosk ? t.kiosk.foreground : prior?.kioskForeground,
       kioskLastForegroundAt: t.kiosk ? t.kiosk.lastForegroundAt : prior?.kioskLastForegroundAt,
       network: t.network ?? prior?.network,
+      supportSession: t.supportSession,
       sims: sims?.sims ?? prior?.sims,
       location,
       errors: t.errors,
@@ -406,7 +441,23 @@ export const heartbeat = internalMutation({
     };
     if (prior) await ctx.db.replace(prior._id, snap);
     else await ctx.db.insert("mdmSnapshots", snap);
-    return { policyVersion: policy ? effectiveVersion(policy.version, ad) : 0, commands: await deliverable(ctx, ad) };
+    // A PIN-opened support session is audited once per startedAt (a remote one already has its support_session command).
+    if (t.supportSession?.by === "pin" && prior?.supportSession?.startedAt !== t.supportSession.startedAt) {
+      await audit(ctx, {
+        actor: agentActor(ad._id),
+        action: "agent.support.pin",
+        targetType: "agentDevice",
+        targetId: ad._id,
+        deviceId: device._id,
+        meta: { startedAt: t.supportSession.startedAt, until: t.supportSession.until },
+      });
+    }
+    const kioskApp = await stableAppFor(ctx, kioskPkg);
+    return {
+      policyVersion: policy ? effectiveVersion(policy.version, ad) : 0,
+      ...(kioskApp ? { kioskAppVersionCode: kioskApp.versionCode } : {}),
+      commands: await deliverable(ctx, ad),
+    };
   },
 });
 

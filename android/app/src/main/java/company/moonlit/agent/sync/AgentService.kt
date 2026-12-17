@@ -19,6 +19,9 @@ import androidx.work.WorkManager
 import company.moonlit.agent.R
 import company.moonlit.agent.graph
 import company.moonlit.agent.kiosk.CornerOverlay
+import company.moonlit.agent.kiosk.KioskSetup
+import company.moonlit.agent.kiosk.SetupErrors
+import company.moonlit.agent.kiosk.SetupStatus
 import company.moonlit.agent.kiosk.SupportSession
 import company.moonlit.agent.net.UnauthorizedException
 import kotlinx.coroutines.CoroutineScope
@@ -114,6 +117,7 @@ class AgentService : Service() {
         scope.launch { engine.commandWorker() }
         scope.launch { housekeeping() }
         scope.launch { pollLoop(engine) }
+        scope.launch { kioskLoop(engine) }
         heartbeatLoop(engine)
     }
 
@@ -170,13 +174,38 @@ class AgentService : Service() {
         }
     }
 
+    /**
+     * Installs and updates the kiosk app on its own, retrying with backoff, so the tablet never sits on an error page.
+     * Wakes immediately on a retry tap or when a heartbeat sees a new kiosk version.
+     */
+    private suspend fun kioskLoop(engine: SyncEngine) {
+        val backoff = Backoff(baseMs = 5_000, maxMs = 2 * 60_000L)
+        while (scope.isActive) {
+            var waitMs: Long
+            try {
+                if (engine.ensureKioskApp()) {
+                    backoff.reset()
+                    waitMs = KIOSK_CHECK_MS
+                } else {
+                    waitMs = backoff.next()
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                waitMs = backoff.next()
+                graph.store.recordError("kiosk.install_failed")
+                KioskSetup.status = SetupStatus.Failed(SetupErrors.code(e), System.currentTimeMillis() + waitMs)
+            }
+            withTimeoutOrNull(waitMs) { KioskSetup.wake.receive() }
+        }
+    }
+
     /** Support-session expiry and the hidden corner-tap overlay. */
     private suspend fun housekeeping() {
         val g = graph
         while (scope.isActive) {
-            if (g.store.supportUntil != 0L && g.store.supportUntil <= System.currentTimeMillis()) {
-                withContext(Dispatchers.Main) { SupportSession.end(applicationContext) }
-            }
+            // Time is up, or the device rebooted since the session started: lock again and relaunch the kiosk.
+            if (g.store.supportUntil != 0L) withContext(Dispatchers.Main) { SupportSession.reconcile(applicationContext) }
             withContext(Dispatchers.Main) {
                 val want = g.policy()?.kiosk?.pkg != null && !g.store.lostMode && g.supportPin() != null
                 if (want) {
@@ -186,7 +215,7 @@ class AgentService : Service() {
                     overlay?.hide()
                 }
             }
-            delay(10_000)
+            delay(if (g.store.supportUntil != 0L) 3_000 else 10_000)
         }
     }
 
@@ -207,6 +236,7 @@ class AgentService : Service() {
         private const val CHANNEL = "agent_service"
         private const val NOTIF_ID = 1
         private const val REVOKED_POLL_IDLE_MS = 60_000L
+        private const val KIOSK_CHECK_MS = 30_000L
         const val ACTION_SYNC = "company.moonlit.agent.SYNC"
         const val ACTION_STOP = "company.moonlit.agent.STOP"
 

@@ -402,7 +402,7 @@ describe("policy", () => {
     expect(r.status).toBe(200);
     expect(r.json.version).toBe(1);
     expect(r.json.policy).toMatchObject({
-      kiosk: { mode: "single_app", package: "co.passportos.counter", fallbackUrl: "https://app.passportos.co/device" },
+      kiosk: { mode: "single_app", package: "co.passportos.counter" },
       keyguardDisabled: true,
       statusBarDisabled: true,
       stayOnWhilePluggedIn: true,

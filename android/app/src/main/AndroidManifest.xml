@@ -105,7 +105,14 @@
         </activity>
 
         <activity android:name=".kiosk.PinActivity" android:exported="false" android:excludeFromRecents="true" />
-        <activity android:name=".kiosk.SupportActivity" android:exported="false" android:excludeFromRecents="true" />
+        <!-- Action notice: translucent, non-focusable banner on top of the kiosk app (lock-task permitted). -->
+        <activity
+            android:name=".kiosk.NoticeActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Moonlit.Notice" />
         <activity android:name=".kiosk.MessageActivity" android:exported="false" android:excludeFromRecents="true" />
         <activity
             android:name=".kiosk.LostActivity"
@@ -131,5 +138,6 @@
         </receiver>
 
         <receiver android:name=".commands.InstallResultReceiver" android:exported="false" />
+        <receiver android:name=".sync.SupportActionReceiver" android:exported="false" />
     </application>
 </manifest>

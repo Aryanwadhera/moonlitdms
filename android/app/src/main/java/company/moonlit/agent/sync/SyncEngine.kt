@@ -9,6 +9,12 @@ import company.moonlit.agent.commands.DeviceCommandExecutor
 import company.moonlit.agent.commands.ExecutedLog
 import company.moonlit.agent.graph
 import company.moonlit.agent.kiosk.HomeActivity
+import company.moonlit.agent.kiosk.KioskAction
+import company.moonlit.agent.kiosk.KioskApp
+import company.moonlit.agent.kiosk.KioskSetup
+import company.moonlit.agent.kiosk.KioskUpdate
+import company.moonlit.agent.kiosk.SetupStatus
+import org.json.JSONObject
 import company.moonlit.agent.policy.Policy
 import company.moonlit.agent.setup.EnrollGate
 import company.moonlit.agent.setup.Enroller
@@ -31,6 +37,7 @@ class SyncEngine(private val ctx: Context) {
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
     private val policyMutex = Mutex()
     private val appsMutex = Mutex()
+    private val kioskMutex = Mutex()
     @Volatile private var lastPolicyAttempt = 0L
     @Volatile private var lastAppCheck = 0L
 
@@ -70,14 +77,23 @@ class SyncEngine(private val ctx: Context) {
         val includeLocation = policy?.reportLocation == true || lostDue
         if (lostDue) store.lastLostLocationAt = now
         val telemetry = collector.collect(policy, includeLocation)
+        // Local audit of a support session, sent once.
+        val pendingSupport = store.pendingSupportSession
+        if (pendingSupport != null) runCatching { telemetry.put("supportSession", JSONObject(pendingSupport)) }
         val res = g.client.heartbeat(telemetry)
+        if (pendingSupport != null && store.pendingSupportSession == pendingSupport) store.pendingSupportSession = null
         store.lastHeartbeatAt = System.currentTimeMillis()
         if (!store.revoked) enqueue(res.commands)
         val v = res.policyVersion
         // A missing support PIN verifier also triggers a (rate-limited) policy refetch, e.g. right after an app update.
-        val needPolicy = (v != null && v != store.policyVersionApplied) || store.supportPinJson == null
+        // C3: a kiosk version from the server that differs from what is installed also triggers a refetch.
+        val kioskPkg = policy?.kiosk?.pkg
+        val kioskDiffers = kioskPkg != null && installedVersion(kioskPkg) != null &&
+            KioskUpdate.needsRefetch(installedVersion(kioskPkg), res.kioskAppVersionCode, KioskApp.parse(store.kioskAppJson), kioskPkg)
+        val needPolicy = (v != null && v != store.policyVersionApplied) || store.supportPinJson == null || kioskDiffers
         if (needPolicy && now - lastPolicyAttempt > POLICY_RETRY_MS) {
             runCatching { syncPolicy(force = false) }
+            if (kioskDiffers) KioskSetup.wake.trySend(Unit)
         } else if (now - lastAppCheck > APP_CHECK_MS) {
             policy?.let { runCatching { ensureRequiredApps(it) } }
         }
@@ -112,6 +128,7 @@ class SyncEngine(private val ctx: Context) {
         val json = fetched.policy
         // The support PIN verifier rides along with the policy. No supportPin (or an unusable one) disables the support exit.
         store.supportPinJson = fetched.supportPin?.takeIf { company.moonlit.agent.kiosk.SupportPin.parse(it) != null }?.toString()
+        store.kioskAppJson = fetched.kioskApp?.toJson()?.toString()
         val newPolicy = Policy.parse(json)
         val old = g.policy()
         if (!force && version == store.policyVersionApplied && store.policyVersion == version) return@withLock newPolicy
@@ -122,10 +139,51 @@ class SyncEngine(private val ctx: Context) {
         g.applier.apply(newPolicy, version)
         store.catalogPackages = store.catalogPackages + listOfNotNull(newPolicy.kiosk?.pkg)
         if (old?.kiosk != newPolicy.kiosk) {
-            ctx.startActivity(Intent(ctx, HomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+            ctx.startActivity(HomeActivity.relaunchIntent(ctx))
         }
         runCatching { ensureRequiredApps(newPolicy) }
         newPolicy
+    }
+
+    fun installedVersion(pkg: String): Long? =
+        runCatching { ctx.packageManager.getPackageInfo(pkg, 0).longVersionCode }.getOrNull()
+
+    /**
+     * Makes sure the kiosk app (`policy.kiosk.package`) is installed and at the catalog's stable version (`kioskApp`),
+     * through the same verified catalog download as every other app (SHA-256 and signing cert, then a silent
+     * PackageInstaller install). Updates [KioskSetup.status] for the Setup screen. Returns true when nothing more is
+     * needed, false when still waiting for the catalog; throws on a failed fetch or install (the caller backs off).
+     */
+    suspend fun ensureKioskApp(): Boolean = kioskMutex.withLock {
+        var pkg = g.policy()?.kiosk?.pkg
+        var action = if (pkg == null) KioskAction.WAIT_CATALOG else KioskUpdate.decide(installedVersion(pkg), KioskApp.parse(store.kioskAppJson), pkg)
+        if (action == KioskAction.WAIT_CATALOG) {
+            KioskSetup.status = SetupStatus.WaitingCatalog
+            syncPolicy(force = pkg == null)
+            pkg = g.policy()?.kiosk?.pkg
+            action = if (pkg == null) KioskAction.WAIT_CATALOG else KioskUpdate.decide(installedVersion(pkg), KioskApp.parse(store.kioskAppJson), pkg)
+        }
+        if (action == KioskAction.NONE) return@withLock true
+        if (action == KioskAction.WAIT_CATALOG || pkg == null) return@withLock false
+        val target = requireNotNull(KioskApp.parse(store.kioskAppJson))
+        val release = g.client.appRelease(target.appId, target.versionCode)
+        if (release.packageName != pkg) throw IllegalStateException("package name mismatch")
+        KioskSetup.status = SetupStatus.Downloading(null)
+        val result = installer.install(release, object : AppInstaller.Progress {
+            override fun onDownload(pct: Int?) {
+                KioskSetup.status = SetupStatus.Downloading(pct)
+            }
+
+            override fun onInstalling() {
+                KioskSetup.status = SetupStatus.Installing
+            }
+        })
+        result.getOrElse { throw it }
+        store.catalogPackages = store.catalogPackages + release.packageName
+        KioskSetup.status = SetupStatus.WaitingCatalog
+        // A new or updated kiosk app: send Home straight to it (not to the Device panel).
+        runCatching { ctx.startActivity(HomeActivity.relaunchIntent(ctx)) }
+        true
     }
 
     /** Installs or updates every policy `requiredApps` entry that is missing or older than minVersionCode. */

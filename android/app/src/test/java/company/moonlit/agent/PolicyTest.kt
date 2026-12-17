@@ -25,7 +25,7 @@ class PolicyTest {
     fun parsesFullPolicy() {
         val p = Policy.parse(sample)
         assertEquals("co.passportos.counter", p.kiosk?.pkg)
-        assertEquals("https://app.passportos.co/device", p.kiosk?.fallbackUrl)
+        // kiosk.fallbackUrl is deprecated and ignored (still tolerated in the JSON)
         assertEquals(12L, p.requiredApps.single().minVersionCode)
         assertTrue(p.keyguardDisabled && p.statusBarDisabled && p.stayOnWhilePluggedIn)
         assertEquals("windowed", p.systemUpdate?.type)

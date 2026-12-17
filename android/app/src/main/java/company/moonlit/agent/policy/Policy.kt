@@ -2,7 +2,8 @@ package company.moonlit.agent.policy
 
 import org.json.JSONObject
 
-data class KioskPolicy(val mode: String, val pkg: String?, val fallbackUrl: String?)
+/** `kiosk.fallbackUrl` is deprecated and ignored: the kiosk is always a native app. */
+data class KioskPolicy(val mode: String, val pkg: String?)
 data class RequiredApp(val appId: String, val minVersionCode: Long)
 data class SystemUpdate(val type: String, val startMinutes: Int, val endMinutes: Int)
 
@@ -26,7 +27,6 @@ data class Policy(
                 KioskPolicy(
                     mode = it.optString("mode", "single_app"),
                     pkg = it.optString("package").ifEmpty { null },
-                    fallbackUrl = it.optString("fallbackUrl").ifEmpty { null },
                 )
             }
             val apps = json.optJSONArray("requiredApps")?.let { a ->

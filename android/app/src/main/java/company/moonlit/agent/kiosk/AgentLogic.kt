@@ -1,0 +1,244 @@
+package company.moonlit.agent.kiosk
+
+import org.json.JSONObject
+
+/*
+ * Pure decision logic for the agent UX (notices, kiosk updates, support sessions, Home routing, splash).
+ * No Android types here, so it is unit-tested on the JVM.
+ */
+
+enum class NoticeStyle { INFO, WARNING }
+
+/** What the on-screen notice says and for how long. [template] may contain `{n}`, the countdown in whole seconds. */
+data class NoticeSpec(
+    val template: String,
+    val durationMs: Long,
+    val style: NoticeStyle = NoticeStyle.INFO,
+    val countdown: Boolean = false,
+) {
+    /** The text to show when [remainingMs] is left. */
+    fun textAt(remainingMs: Long): String {
+        if (!countdown) return template
+        val n = ((remainingMs.coerceAtLeast(0) + 999) / 1000).toInt()
+        return template.replace("{n}", n.toString())
+    }
+}
+
+object Notices {
+    const val SHORT_MS = 5_000L
+    const val LEAD_MS = 2_000L
+    const val REBOOT_MS = 10_000L
+    const val WIPE_MS = 15_000L
+
+    /** Installs show their notice until the install finishes (bounded), then a result notice. */
+    const val INSTALL_HOLD_MS = 10 * 60_000L
+
+    private val SILENT = setOf("sync_now", "refresh_telemetry")
+
+    private val FALLBACK_LABELS = mapOf(
+        "reboot" to "Restart",
+        "wipe" to "Erase this tablet",
+        "install_app" to "Install app",
+        "update_app" to "Update app",
+        "ring" to "Ring",
+        "show_message" to "Message",
+        "locate" to "Locate",
+        "restart_kiosk_app" to "Restart Passport OS",
+        "clear_app_data" to "Clear app data",
+        "uninstall_app" to "Remove app",
+        "policy_change" to "Policy update",
+        "reset_unlock_pin" to "Staff PIN reset",
+        "support_session" to "Support mode",
+        "release" to "Release this tablet",
+        "lock" to "Lock",
+        "start_lost_mode" to "Lost mode",
+        "stop_lost_mode" to "Lost mode off",
+    )
+
+    fun requesterSuffix(requestedByName: String?): String {
+        val n = requestedByName?.trim()?.take(60).orEmpty()
+        return if (n.isEmpty()) "" else " — requested by $n in MyMoonlit"
+    }
+
+    private fun headline(type: String, label: String?): String =
+        label?.trim()?.take(80)?.takeIf { it.isNotEmpty() } ?: FALLBACK_LABELS[type] ?: "Moonlit"
+
+    /** App name for install notices: params.appName, then name, then the package name, then the app id. */
+    fun appName(params: JSONObject): String =
+        listOf("appName", "name", "packageName", "appId").map { params.optString(it).trim() }.firstOrNull { it.isNotEmpty() }
+            ?.take(40) ?: "app"
+
+    /** The notice shown when [type] arrives, or null for commands that stay silent. */
+    fun forCommand(type: String, label: String?, requestedByName: String?, params: JSONObject = JSONObject()): NoticeSpec? {
+        if (type in SILENT) return null
+        val by = requesterSuffix(requestedByName)
+        return when (type) {
+            "reboot" -> NoticeSpec("Restarting in {n}…$by", REBOOT_MS, NoticeStyle.INFO, countdown = true)
+            "wipe" -> NoticeSpec("This tablet will be erased in {n}…$by", WIPE_MS, NoticeStyle.WARNING, countdown = true)
+            "install_app", "update_app" -> NoticeSpec("Installing ${appName(params)}…$by", INSTALL_HOLD_MS)
+            "lock", "start_lost_mode" -> NoticeSpec(headline(type, label) + by, LEAD_MS)
+            else -> NoticeSpec(headline(type, label) + by, SHORT_MS)
+        }
+    }
+
+    fun installDone(app: String, requestedByName: String?) = NoticeSpec("$app updated" + requesterSuffix(requestedByName), SHORT_MS)
+
+    fun installFailed(app: String) = NoticeSpec("Could not install $app", SHORT_MS, NoticeStyle.WARNING)
+}
+
+/** The kiosk app the catalog says this device should run (`kioskApp` of `GET /agent/v1/policy`). */
+data class KioskApp(val appId: String, val packageName: String, val versionCode: Long, val versionName: String?) {
+    fun toJson(): JSONObject = JSONObject().put("appId", appId).put("packageName", packageName)
+        .put("versionCode", versionCode).apply { versionName?.let { put("versionName", it) } }
+
+    companion object {
+        fun parse(o: JSONObject?): KioskApp? {
+            if (o == null) return null
+            val appId = o.optString("appId")
+            val pkg = o.optString("packageName")
+            val vc = o.optLong("versionCode", 0)
+            if (appId.isEmpty() || pkg.isEmpty() || vc <= 0) return null
+            return KioskApp(appId, pkg, vc, o.optString("versionName").ifEmpty { null })
+        }
+
+        fun parse(json: String?): KioskApp? = if (json.isNullOrBlank()) null else runCatching { parse(JSONObject(json)) }.getOrNull()
+    }
+}
+
+enum class KioskAction { NONE, WAIT_CATALOG, INSTALL, UPDATE }
+
+object KioskUpdate {
+    /**
+     * What to do about the kiosk app. [installed] is the installed versionCode (null when missing), [target] the
+     * catalog's stable release, [policyPackage] `policy.kiosk.package`. A target for another package is ignored.
+     * Never downgrades.
+     */
+    fun decide(installed: Long?, target: KioskApp?, policyPackage: String?): KioskAction {
+        val t = target?.takeIf { policyPackage == null || it.packageName == policyPackage }
+        if (t == null) return if (installed == null) KioskAction.WAIT_CATALOG else KioskAction.NONE
+        if (installed == null) return KioskAction.INSTALL
+        return if (t.versionCode > installed) KioskAction.UPDATE else KioskAction.NONE
+    }
+
+    /**
+     * True when the agent should refetch the policy. A missing app always does (callers rate-limit). Otherwise a
+     * heartbeat `kioskAppVersionCode` that differs from the installed version does, unless the stored target
+     * already has that version and there is nothing to install (e.g. the server rolled back below what we run).
+     */
+    fun needsRefetch(installed: Long?, heartbeatVersion: Long?, stored: KioskApp?, policyPackage: String?): Boolean {
+        if (installed == null) return true
+        if (heartbeatVersion == null || heartbeatVersion == installed) return false
+        if (stored?.versionCode == heartbeatVersion && decide(installed, stored, policyPackage) == KioskAction.NONE) return false
+        return true
+    }
+}
+
+object SupportTiming {
+    const val MIN_MINUTES = 5
+    const val MAX_MINUTES = 30
+    val STAFF_CHOICES_MIN = listOf(5, 10, 30)
+
+    fun clampMinutes(m: Int): Int = m.coerceIn(MIN_MINUTES, MAX_MINUTES)
+
+    /** Minutes from a remote `support_session` command; null when missing or not positive. Out of range is clamped. */
+    fun remoteMinutes(raw: Int): Int? = if (raw <= 0) null else clampMinutes(raw)
+
+    fun untilMs(nowMs: Long, minutes: Int): Long = nowMs + clampMinutes(minutes) * 60_000L
+
+    fun remainingMs(untilMs: Long, nowMs: Long): Long = (untilMs - nowMs).coerceAtLeast(0)
+
+    fun isActive(untilMs: Long, nowMs: Long): Boolean = untilMs > nowMs
+
+    /**
+     * A session ends when its time is up, or when the device has rebooted since it started (a different boot id).
+     * Nothing recorded (until == 0) means no session.
+     */
+    fun shouldEnd(untilMs: Long, nowMs: Long, startBootId: String?, currentBootId: String?): Boolean {
+        if (untilMs == 0L) return false
+        if (untilMs <= nowMs) return true
+        return startBootId != null && currentBootId != null && startBootId != currentBootId
+    }
+
+    fun clock(remainingMs: Long): String {
+        val s = (remainingMs.coerceAtLeast(0) + 999) / 1000
+        return "%d:%02d".format(s / 60, s % 60)
+    }
+
+    /** Telemetry `supportSession { startedAt, until, by }`; `by` is "pin" or "remote". */
+    fun telemetry(startedAt: Long, until: Long, by: String): JSONObject =
+        JSONObject().put("startedAt", startedAt).put("until", until).put("by", if (by == "remote") "remote" else "pin")
+}
+
+/** What the Home screen should show. */
+enum class HomeRoute { LOST, NOT_ENROLLED, SETUP, SUPPORT, PANEL, LAUNCH_KIOSK }
+
+object HomeRouter {
+    /** A kiosk that exited sooner than this after launch is treated as a crash/exit, not a Home press. */
+    const val PANEL_AFTER_MS = 3_000L
+    const val PANEL_IDLE_MS = 60_000L
+
+    /**
+     * The device panel needs no PIN, whether or not a staff PIN exists: it is shown for a Home press on any enrolled,
+     * non-lost device whose kiosk app is installed and was launched by us a moment ago. [forceRelaunch] is set by the
+     * agent's own internal intents (support ended, kiosk restarted, ...), which must go straight back to the kiosk.
+     */
+    fun decide(
+        lost: Boolean,
+        enrolled: Boolean,
+        kioskInstalled: Boolean,
+        supportActive: Boolean,
+        forceRelaunch: Boolean,
+        panelOpen: Boolean,
+        kioskLaunchedAt: Long,
+        nowMs: Long,
+    ): HomeRoute = when {
+        lost -> HomeRoute.LOST
+        !enrolled -> HomeRoute.NOT_ENROLLED
+        !kioskInstalled -> HomeRoute.SETUP
+        supportActive -> HomeRoute.SUPPORT
+        forceRelaunch -> HomeRoute.LAUNCH_KIOSK
+        panelOpen -> HomeRoute.PANEL
+        kioskLaunchedAt > 0 && nowMs - kioskLaunchedAt > PANEL_AFTER_MS -> HomeRoute.PANEL
+        else -> HomeRoute.LAUNCH_KIOSK
+    }
+
+    /** Staff exit asks for the PIN when one is set; otherwise the panel explains how to get support mode. */
+    fun staffExitNeedsPin(pinPresent: Boolean): Boolean = pinPresent
+
+    const val NO_PIN_MESSAGE = "No staff PIN set. An admin can set one in MyMoonlit, or open support mode remotely."
+}
+
+object SplashLogic {
+    const val DURATION_MS = 2_500L
+    const val MAX_WIDTH_FRACTION = 0.40
+    const val MAX_HEIGHT_FRACTION = 0.50
+
+    /** Once per boot: show unless this boot id was already splashed. */
+    fun shouldShow(currentBootId: String, lastShownBootId: String?): Boolean = currentBootId != lastShownBootId
+
+    /** Logo size on screen: aspect preserved, at most 40% of the width and 50% of the height, never upscaled. */
+    fun fit(screenW: Int, screenH: Int, imgW: Int, imgH: Int): Pair<Int, Int> {
+        if (screenW <= 0 || screenH <= 0 || imgW <= 0 || imgH <= 0) return 0 to 0
+        val scale = minOf(screenW * MAX_WIDTH_FRACTION / imgW, screenH * MAX_HEIGHT_FRACTION / imgH, 1.0)
+        return maxOf(1, (imgW * scale).toInt()) to maxOf(1, (imgH * scale).toInt())
+    }
+}
+
+/** Short error codes for the Setup screen; never contains URLs, hosts or file contents. */
+object SetupErrors {
+    fun code(t: Throwable): String {
+        val m = (t.message ?: "").lowercase()
+        return when {
+            "sha256" in m -> "SHA256_MISMATCH"
+            "signing cert" in m -> "CERT_MISMATCH"
+            "package name mismatch" in m -> "PACKAGE_MISMATCH"
+            "unparseable" in m -> "BAD_APK"
+            "unsigned" in m -> "APK_UNSIGNED"
+            "install failed" in m -> Regex("status (-?\\d+)").find(m)?.let { "INSTALL_" + it.groupValues[1] } ?: "INSTALL_FAILED"
+            t is company.moonlit.agent.net.UnauthorizedException -> "AUTH"
+            t is company.moonlit.agent.net.DmsException -> "HTTP_" + t.httpCode
+            t is java.io.IOException -> "NETWORK"
+            else -> "ERROR"
+        }
+    }
+}

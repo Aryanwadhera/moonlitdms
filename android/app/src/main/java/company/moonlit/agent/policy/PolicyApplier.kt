@@ -25,8 +25,14 @@ class PolicyApplier(private val ctx: Context, private val store: AgentStore) {
         val ok: Boolean get() = errors.isEmpty()
     }
 
-    /** Extra lock-task packages granted only while a support session is open (e.g. Settings). */
-    @Volatile var supportExtraPackages: Set<String> = emptySet()
+    /** True while a support session is open: lock task is off and the status bar is usable. */
+    private fun supportActive(): Boolean = store.supportUntil > System.currentTimeMillis()
+
+    /** Re-applies the parts of policy a support session changes: the lock-task allowlist and the status bar. */
+    fun applySupportState(policy: Policy?) {
+        applyLockTask(policy)
+        if (policy != null && d.isOwner) dpm.setStatusBarDisabled(admin, policy.statusBarDisabled && !supportActive())
+    }
 
     fun apply(policy: Policy, version: Long): Report {
         if (!d.isOwner) return Report(listOf("not_device_owner"))
@@ -43,7 +49,7 @@ class PolicyApplier(private val ctx: Context, private val store: AgentStore) {
         step("lock_task") { applyLockTask(policy) }
         step("restrictions") { applyRestrictions(policy) }
         step("keyguard") { dpm.setKeyguardDisabled(admin, policy.keyguardDisabled) }
-        step("status_bar") { dpm.setStatusBarDisabled(admin, policy.statusBarDisabled) }
+        step("status_bar") { dpm.setStatusBarDisabled(admin, policy.statusBarDisabled && !supportActive()) }
         step("system_update") { applySystemUpdate(policy.systemUpdate) }
         step("stay_on") {
             dpm.setGlobalSetting(admin, Settings.Global.STAY_ON_WHILE_PLUGGED_IN, if (policy.stayOnWhilePluggedIn) "7" else "0")
@@ -59,16 +65,17 @@ class PolicyApplier(private val ctx: Context, private val store: AgentStore) {
     }
 
     fun applyLockTask(policy: Policy?) {
+        // During a support session the allowlist is emptied, which ends lock task so staff can reach Settings.
+        // Restrictions are untouched. Ending the session re-applies the real allowlist.
         val pkgs = LinkedHashSet<String>()
-        pkgs.add(ctx.packageName)
-        policy?.kiosk?.pkg?.let(pkgs::add)
-        pkgs.addAll(supportExtraPackages)
-        dpm.setLockTaskPackages(admin, pkgs.toTypedArray())
-        val features = if (policy?.statusBarDisabled == false) {
-            DevicePolicyManager.LOCK_TASK_FEATURE_SYSTEM_INFO or DevicePolicyManager.LOCK_TASK_FEATURE_NOTIFICATIONS
-        } else {
-            DevicePolicyManager.LOCK_TASK_FEATURE_NONE
+        if (!supportActive()) {
+            pkgs.add(ctx.packageName)
+            policy?.kiosk?.pkg?.let(pkgs::add)
         }
+        dpm.setLockTaskPackages(admin, pkgs.toTypedArray())
+        // HOME lets the Home button reach the agent's Device panel. Notifications and global actions stay off.
+        var features = DevicePolicyManager.LOCK_TASK_FEATURE_HOME
+        if (policy?.statusBarDisabled == false) features = features or DevicePolicyManager.LOCK_TASK_FEATURE_SYSTEM_INFO
         dpm.setLockTaskFeatures(admin, features)
     }
 
