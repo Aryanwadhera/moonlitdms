@@ -33,24 +33,30 @@ internal fun AppCompatActivity.label(text: String, size: Float = 18f): TextView 
 }
 
 /**
- * Support PIN prompt, then a 5/10/30 minute choice. PBKDF2 check against the server-provided `supportPin`. Five wrong tries lock it for a minute,
- * then the wait doubles on every further failure up to 24 hours (persisted across reboots). With no `supportPin`
- * the support exit is disabled and this screen closes immediately.
+ * "Exit kiosk": code prompt, then a 15 minutes / 1 hour / 4 hours choice. The entered code is checked (PBKDF2) against
+ * EVERY code from the server (the device PIN plus the store's exit codes). Five wrong tries lock it for a minute, then the
+ * wait doubles on every further failure up to 24 hours (persisted across reboots, shared by all codes). With no codes it
+ * says how to get one.
  */
 class PinActivity : AppCompatActivity() {
     private lateinit var msg: TextView
     private lateinit var input: EditText
     private lateinit var unlock: Button
+    private var matched: SupportCode? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (graph.supportPin() == null) {
-            finish()
-            return
-        }
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val col = column()
-        col.addView(label("Support PIN", 26f))
+        if (graph.supportCodes().isEmpty()) {
+            col.addView(label("Exit kiosk", 26f))
+            col.addView(label(SupportCodes.NO_CODE_MESSAGE, 20f))
+            col.addView(Button(this).apply { text = "Close"; setOnClickListener { finish() } })
+            setContentView(col)
+            return
+        }
+        col.addView(label("Exit kiosk", 26f))
+        col.addView(label("Enter your exit code", 18f))
         input = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
             gravity = Gravity.CENTER
@@ -61,7 +67,7 @@ class PinActivity : AppCompatActivity() {
         col.addView(input)
         msg = label("")
         col.addView(msg)
-        unlock = Button(this).apply { text = "Unlock support"; setOnClickListener { submit() } }
+        unlock = Button(this).apply { text = "Unlock"; setOnClickListener { submit() } }
         col.addView(unlock)
         col.addView(Button(this).apply { text = "Cancel"; setOnClickListener { finish() } })
         setContentView(col)
@@ -85,49 +91,50 @@ class PinActivity : AppCompatActivity() {
             msg.text = "Too many attempts. Try again in ${formatWait(remaining)}."
             return
         }
-        val pin = graph.supportPin()
-        if (pin == null) {
-            msg.text = "Support access is not available."
+        val codes = graph.supportCodes()
+        if (codes.isEmpty()) {
+            msg.text = SupportCodes.NO_CODE_MESSAGE
             return
         }
         val entered = input.text.toString()
         input.text.clear()
         unlock.isEnabled = false
-        // PBKDF2 with >= 100000 iterations: keep it off the UI thread.
+        // PBKDF2 with >= 100000 iterations, once per code: keep it off the UI thread.
         Thread {
-            val ok = pin.verify(entered)
+            val hit = SupportCodes.match(codes, entered)
             runOnUiThread {
                 unlock.isEnabled = true
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                if (ok) {
+                if (hit != null) {
                     lockout.recordSuccess()
-                    chooseDuration()
+                    matched = hit
+                    chooseDuration(hit)
                 } else {
                     lockout.recordFailure()
                     val wait = lockout.remainingMs()
-                    msg.text = if (wait > 0) "Wrong PIN. Locked for ${formatWait(wait)}." else "Wrong PIN."
+                    msg.text = if (wait > 0) "Wrong code. Locked for ${formatWait(wait)}." else "Wrong code."
                 }
             }
         }.start()
     }
 
-    /** After a correct PIN: staff pick how long lock task stays off. Nothing is unlocked before this choice. */
-    private fun chooseDuration() {
+    /** After a correct code: pick how long the kiosk stays unlocked. Nothing is unlocked before this choice. */
+    private fun chooseDuration(code: SupportCode) {
         val col = column()
-        col.addView(label("Support mode", 26f))
-        col.addView(label("Lock task turns off for:", 18f))
+        col.addView(label("Exit kiosk", 26f))
+        col.addView(label("Unlock for:", 18f))
         for (m in SupportTiming.STAFF_CHOICES_MIN) {
             col.addView(Button(this).apply {
-                text = "$m minutes"
-                setOnClickListener { startSupport(m) }
+                text = SupportTiming.durationLabel(m)
+                setOnClickListener { startUnlocked(code, m) }
             })
         }
         col.addView(Button(this).apply { text = "Cancel"; setOnClickListener { finish() } })
         setContentView(col)
     }
 
-    private fun startSupport(minutes: Int) {
-        SupportSession.start(this, minutes, "pin")
+    private fun startUnlocked(code: SupportCode, minutes: Int) {
+        SupportSession.start(this, minutes, "pin", code.id, code.label)
         startActivity(HomeActivity.relaunchIntent(this))
         finish()
     }

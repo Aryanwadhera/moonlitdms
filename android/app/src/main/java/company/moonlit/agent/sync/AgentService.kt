@@ -207,7 +207,7 @@ class AgentService : Service() {
             // Time is up, or the device rebooted since the session started: lock again and relaunch the kiosk.
             if (g.store.supportUntil != 0L) withContext(Dispatchers.Main) { SupportSession.reconcile(applicationContext) }
             withContext(Dispatchers.Main) {
-                val want = g.policy()?.kiosk?.pkg != null && !g.store.lostMode && g.supportPin() != null
+                val want = g.policy()?.kiosk?.pkg != null && !g.store.lostMode
                 if (want) {
                     if (overlay == null) overlay = CornerOverlay(applicationContext)
                     overlay?.show()

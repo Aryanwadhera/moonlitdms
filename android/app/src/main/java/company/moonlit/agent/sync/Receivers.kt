@@ -29,14 +29,18 @@ class BootReceiver : BroadcastReceiver() {
     }
 }
 
-/** The "Lock now" action of the support-mode notification. */
+/** The "Lock now" and "Extend" actions of the unlocked-mode notification. */
 class SupportActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == ACTION_LOCK_NOW) SupportSession.end(context)
+        when (intent.action) {
+            ACTION_LOCK_NOW -> SupportSession.end(context)
+            ACTION_EXTEND -> SupportSession.extend(context)
+        }
     }
 
     companion object {
         const val ACTION_LOCK_NOW = "company.moonlit.agent.SUPPORT_LOCK_NOW"
+        const val ACTION_EXTEND = "company.moonlit.agent.SUPPORT_EXTEND"
     }
 }
 

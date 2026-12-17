@@ -16,7 +16,7 @@ spare tablet (see "Testing on one spare tablet").
 | `net` | `DmsClient` (register, heartbeat, commands, ack, policy, app download) |
 | `telemetry` | `Collector`, `HardwareInfo`, `LocationHelper` (LocationManager only) |
 | `policy` | `Policy` model, `RestrictionMapper`, `PolicyApplier` |
-| `kiosk` | `HomeActivity` (Setup screen, Device panel, support screen, startup splash), `NoticeActivity`, support PIN, lost mode, message screen, corner-tap overlay, `AgentLogic` (pure, unit-tested decisions) |
+| `kiosk` | `HomeActivity` (Setup screen, Device panel, unlocked home screen, startup splash), `NoticeActivity`, exit codes, lost mode, message screen, corner-tap overlay, `AgentLogic` (pure, unit-tested decisions) |
 | `commands` | `CommandProcessor` (idempotency), `DeviceCommandExecutor` (every command), `AppInstaller` |
 | `sync` | `AgentService` (foreground, heartbeat/poll loops), `SyncEngine`, boot receiver, WorkManager watchdog |
 | `setup` | `EnrollActivity` (ADB fallback, QR scan), `ProvisioningParser`, `Enroller` |
@@ -149,19 +149,20 @@ A device that already stores an `agentDeviceId` (even a revoked one) **refuses e
 nothing. After an approved server-side `reenroll` there are exactly two ways back:
 
 1. **Provisioning extras**: factory reset and provision again (the normal path), or
-2. only when the stored agent got `AGENT_REVOKED`: open the support screen (corner gesture + support PIN), tap
-   **Re-enroll this device**, and scan the new QR. This works only inside the 5-minute support session.
+2. only when the stored agent got `AGENT_REVOKED`: open the unlocked screen (Exit kiosk with an exit code, or the corner gesture), tap
+   **Re-enroll this device**, and scan the new QR. This works only while the kiosk is unlocked.
 
-## Support PIN
+## Exit codes (v1.2.0)
 
-The corner gesture (7 taps, bottom right) only does anything when the server has sent a support PIN. `GET
-/agent/v1/policy` returns `supportPin = { alg: "pbkdf2-sha256", iterations, salt: b64url, hash: b64url(32 bytes) }` next to the
-policy. The agent derives PBKDF2-HMAC-SHA256 from the typed PIN (UTF-8) and compares in constant time. It **refuses** any other `alg` and any
-`iterations` below 100000 (such a verifier counts as "no PIN"). With no (valid) `supportPin`, the support exit is disabled.
-`reset_unlock_pin` just triggers a policy refetch; the new PIN arrives as the new `supportPin`.
+`GET /agent/v1/policy` returns `supportPins: [{ id, label, alg: "pbkdf2-sha256", iterations, salt: b64url, hash: b64url(32 bytes) }]`:
+the device PIN (id `device`) plus the store's exit codes. If `supportPins` is absent the agent falls back to the legacy single
+`supportPin` (id `device`, label "Device PIN"). The agent derives PBKDF2-HMAC-SHA256 from the typed code (UTF-8) and compares
+in constant time against **every** entry (no early exit, off the UI thread). Entries with another `alg` or `iterations` below
+100000 are dropped. With no valid entry the exit is disabled and the screens say "No exit code set for this tablet. Ask your
+Moonlit admin to add a store exit code in MyMoonlit." `reset_unlock_pin` and `policy_change` just trigger a policy refetch.
 
-Lockout (persisted, survives reboots): the first 4 wrong PINs are free; the 5th locks for 1 minute, and every further
-wrong PIN doubles the wait (2 min, 4 min, ...) up to 24 hours. A correct PIN resets the counter.
+Lockout (persisted, survives reboots, one counter shared by all codes): the first 4 wrong codes are free; the 5th locks for
+1 minute, and every further wrong code doubles the wait (2 min, 4 min, ...) up to 24 hours. A correct code resets the counter.
 
 ## Kiosk app, Setup screen and no WebView (v1.1.0)
 
@@ -188,26 +189,39 @@ Each command except `sync_now` / `refresh_telemetry` shows a translucent, non-fo
 <app>..." then "<app> updated"; `lock` and `start_lost_mode` show 2 s before their own screens; everything else about 5 s.
 Afterwards focus goes back to the kiosk app.
 
-## Device panel (no PIN)
+## Device panel (no code)
 
 Lock task now allows the Home button (`LOCK_TASK_FEATURE_HOME`; notifications and global actions stay off). Because the agent
 is the HOME app, a Home press while the kiosk runs shows the read-only **Device panel** instead of relaunching the kiosk
 (a kiosk that exits within 3 s of launch is treated as a crash and relaunched; the agent's own internal relaunches skip the
 panel). It shows asset tag and device name (from registration), serial, model, Android version and patch, agent version,
 Passport OS version, Wi-Fi SSID/signal/IP, battery, free storage, last successful sync and the managed state. Never ICCIDs
-or secrets. **Back to Passport OS** (also automatic after 60 s idle), **Sync now**, **Staff exit**. It needs no PIN, and it
-works when no staff PIN exists.
+or secrets. **Back to Passport OS** (also automatic after 60 s idle), **Sync now**, **Exit kiosk**. The panel itself needs no code.
 
-## Support mode
+## Exit kiosk (unlocked mode)
 
-*Staff exit* (or the 7-tap corner gesture) asks for the support PIN; with no PIN it says "No staff PIN set. An admin can
-set one in MyMoonlit, or open support mode remotely." After a correct PIN staff choose 5, 10 or 30 minutes. The remote
-`support_session` command opens it without a PIN for the server's `minutes`. In support mode **lock task is off** (the
-allowlist is emptied, the status bar is enabled) so staff can use Settings and Wi-Fi; a persistent notification counts down
-and has **Lock now**, and the support screen (Home) has Settings, Wi-Fi, Sync now and **Return to kiosk**. At timeout, on
-Lock now, or after a reboot, lock task is re-entered and the kiosk relaunched. **User restrictions stay on** and support
-mode cannot unenroll, release or factory reset. Each session is sent once as heartbeat telemetry
-`supportSession { startedAt, until, by: "pin" | "remote" }`.
+*Exit kiosk* (or the 7-tap corner gesture) asks for an exit code (see above). After a correct code the person picks **15
+minutes, 1 hour or 4 hours**. The remote `support_session` command (`minutes: 5..240`) does the same without a code and is
+labelled "MyMoonlit admin".
+
+While unlocked the person can use the normal Android OS. Lock task is off (the lock-task allowlist is emptied and
+`stopLockTask` is called), the status bar and notifications are enabled, and a persistent notification says **"Kiosk unlocked
+by <label> — relocks at HH:MM"** with **Lock now** and **Extend** (adds the same duration again, capped at 4 hours from now; no
+code needed while unlocked).
+
+**HOME while unlocked.** The agent stays the persistent preferred HOME the whole time, and its HOME shows an unlocked screen:
+the banner and countdown, Lock now, Extend, Settings, Wi-Fi, Sync now, Return to kiosk, and a **grid of every launchable app**
+(the stock launcher, Settings, browsers, other apps). Why not clear the HOME preference and fall back to the stock Lenovo
+launcher: with no preferred HOME Android shows a "Select home app" chooser, and the stock launcher's package is not known or
+guaranteed on every tablet, so Home could land on a chooser or nothing. A grid we draw always exists, needs no change to the
+device-owner HOME policy (so nothing can be left cleared if the agent dies mid-session), and Home always reaches it. The cost is
+that the stock launcher UI itself is not shown. Apps are listed from `PackageManager` (`QUERY_ALL_PACKAGES` is already declared).
+
+**User restrictions stay on** (no factory reset, add user, debugging, unknown sources and so on); this mode cannot unenroll,
+release or factory reset. **Relock** happens on timeout, **Lock now**, a reboot, or a remote `policy_change` or `lock`. Relocking
+clears the session, re-applies the lock-task allowlist and features, re-asserts the preferred HOME, disables the status bar again
+per policy, restarts lock task and relaunches the kiosk app. Each session is sent once as heartbeat telemetry
+`supportSession { startedAt, until, by: "pin" | "remote", codeId?, codeLabel? }` (updated if extended).
 
 ## Startup splash and `boot_logo.png`
 
@@ -227,7 +241,7 @@ placeholder (the Moonlit dot, #1AA2F8, 600 px, centred).
   `cancelled` or `expired`. `wipe` is stricter: it needs a `running` ack response whose status is `running`, `approved`
   or `pending` before it calls `wipeData` (a missing status, an unreachable server or anything else means no wipe).
 - Every command except `sync_now` and `refresh_telemetry` first shows an on-screen notice (see "Action notices").
-- `support_session` (`{ minutes: 5..30 }`) opens support mode without a PIN (see "Support mode").
+- `support_session` (`{ minutes: 5..240 }`) unlocks the kiosk without a code (see "Exit kiosk").
 
 ## Testing on one spare tablet
 
@@ -239,8 +253,9 @@ Do this before touching any production tablet, and in this order:
    restrictions, keyguard/status bar, stay-awake, HOME preference, kiosk launch and relaunch after the kiosk exits, and
    the Setup screen plus automatic kiosk install when the kiosk app is absent.
 3. Run each safe/standard command, then `lock`, lost mode and stop lost mode.
-4. Try the support exit: Home, Staff exit, PIN, pick 5 minutes, Wi-Fi settings, Lock now; also the remote
-   `support_session` command and a reboot during support mode. Check the action notices for each command.
+4. Try the exit: Home, Exit kiosk, a device PIN and a store code, pick 15 minutes, open Settings and another app, press Home
+   (the grid must appear), Extend, Lock now; also the remote `support_session` command, a remote `lock`/`policy_change` while
+   unlocked, and a reboot while unlocked. Check the action notices for each command.
 5. `install_app`/`update_app` with a catalog app, and with a deliberately wrong SHA-256 and a wrong signing cert
    (both must be refused).
 6. Only then QR provisioning with a **release**-signed APK on a factory-reset tablet.
@@ -266,8 +281,8 @@ decision.
   grant itself as device owner. If the system refuses, the gesture works only on agent screens (home, panel, setup).
 - Home button in lock task (`LOCK_TASK_FEATURE_HOME`) reaching `HomeActivity` while the kiosk task is locked, and the panel
   heuristic (a kiosk older than 3 s when Home appears counts as a Home press), are untested on hardware.
-- Emptying the lock-task allowlist ending lock task for support mode, the status bar and notification being usable then, and
-  lock task re-entering at the end, are untested on hardware.
+- Emptying the lock-task allowlist ending lock task when unlocked, the status bar and notification being usable then, other
+  apps launching from the grid and Home returning to the grid, and lock task re-entering at relock, are untested on hardware.
 - The notice activity being allowed on top of a locked kiosk, staying non-focusable and not stealing touches, and the
   background activity-start rules for starting it from the service, are untested on hardware.
 - Automatic kiosk install against the real catalog, `kioskApp` / `kioskAppVersionCode` field shapes (written to the shared
@@ -276,8 +291,8 @@ decision.
   (lock task active, no agent screen visible, kiosk launched by the agent).
 - `show_message` and lost mode start activities from a service; Android's background-activity-start rules may block this
   on some versions.
-- Support PIN: PBKDF2-HMAC-SHA256 verifier from `supportPin` only (see above); the old `adminUnlockPinHash` policy field
-  is gone. PBKDF2 at 100000+ iterations runs on a background thread; its latency on a real tablet is unmeasured.
+- Exit codes: PBKDF2-HMAC-SHA256 verifiers from `supportPins` (legacy `supportPin` fallback, see above); the old `adminUnlockPinHash` policy field
+  is gone. PBKDF2 at 100000+ iterations runs once per code on a background thread; its latency on a real tablet with many codes is unmeasured.
 - The `AGENT_REVOKED` re-enrollment path through the support screen, and re-provisioning extras arriving on an already
   registered device, are covered by JVM tests of the gate logic only.
 - Location in the background depends on the location permissions being granted by device-owner policy and on location

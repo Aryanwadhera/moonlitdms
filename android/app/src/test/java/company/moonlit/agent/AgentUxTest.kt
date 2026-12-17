@@ -142,14 +142,15 @@ class KioskUpdateTest {
 
 class SupportTimingTest {
     @Test
-    fun minutesAreClampedToFiveThroughThirty() {
+    fun minutesAreClampedToFiveThroughTwoForty() {
         assertEquals(5, SupportTiming.clampMinutes(1))
-        assertEquals(30, SupportTiming.clampMinutes(99))
+        assertEquals(240, SupportTiming.clampMinutes(999))
+        assertEquals(30, SupportTiming.clampMinutes(30))
         assertEquals(12, SupportTiming.clampMinutes(12))
         assertNull(SupportTiming.remoteMinutes(0))
         assertNull(SupportTiming.remoteMinutes(-3))
-        assertEquals(30, SupportTiming.remoteMinutes(500))
-        assertEquals(listOf(5, 10, 30), SupportTiming.STAFF_CHOICES_MIN)
+        assertEquals(240, SupportTiming.remoteMinutes(500))
+        assertEquals(listOf(15, 60, 240), SupportTiming.STAFF_CHOICES_MIN)
     }
 
     @Test
@@ -197,10 +198,10 @@ class PanelAvailabilityTest {
     }
 
     @Test
-    fun staffExitNeedsAPinOnlyWhenOneExists() {
-        assertTrue(HomeRouter.staffExitNeedsPin(true))
-        assertFalse(HomeRouter.staffExitNeedsPin(false))
-        assertEquals("No staff PIN set. An admin can set one in MyMoonlit, or open support mode remotely.", HomeRouter.NO_PIN_MESSAGE)
+    fun exitKioskNeedsACodeOnlyWhenOneExists() {
+        assertTrue(HomeRouter.exitNeedsCode(true))
+        assertFalse(HomeRouter.exitNeedsCode(false))
+        assertEquals("No exit code set for this tablet. Ask your Moonlit admin to add a store exit code in MyMoonlit.", HomeRouter.NO_CODE_MESSAGE)
     }
 
     @Test

@@ -90,7 +90,7 @@ class SyncEngine(private val ctx: Context) {
         val kioskPkg = policy?.kiosk?.pkg
         val kioskDiffers = kioskPkg != null && installedVersion(kioskPkg) != null &&
             KioskUpdate.needsRefetch(installedVersion(kioskPkg), res.kioskAppVersionCode, KioskApp.parse(store.kioskAppJson), kioskPkg)
-        val needPolicy = (v != null && v != store.policyVersionApplied) || store.supportPinJson == null || kioskDiffers
+        val needPolicy = (v != null && v != store.policyVersionApplied) || store.supportCodesJson == null || kioskDiffers
         if (needPolicy && now - lastPolicyAttempt > POLICY_RETRY_MS) {
             runCatching { syncPolicy(force = false) }
             if (kioskDiffers) KioskSetup.wake.trySend(Unit)
@@ -127,7 +127,9 @@ class SyncEngine(private val ctx: Context) {
         val version = fetched.version
         val json = fetched.policy
         // The support PIN verifier rides along with the policy. No supportPin (or an unusable one) disables the support exit.
-        store.supportPinJson = fetched.supportPin?.takeIf { company.moonlit.agent.kiosk.SupportPin.parse(it) != null }?.toString()
+        // `supportPins` (device PIN plus store exit codes) wins; its absence falls back to the legacy single `supportPin`.
+        store.supportCodesJson = company.moonlit.agent.kiosk.SupportCodes.normalizedJson(fetched.supportPins, fetched.supportPin)
+        store.supportPinJson = null
         store.kioskAppJson = fetched.kioskApp?.toJson()?.toString()
         val newPolicy = Policy.parse(json)
         val old = g.policy()
