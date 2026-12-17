@@ -12,6 +12,7 @@ import type * as agent_auth from "../agent/auth.js";
 import type * as agent_bootstrap from "../agent/bootstrap.js";
 import type * as agent_catalog from "../agent/catalog.js";
 import type * as agent_catalogCore from "../agent/catalogCore.js";
+import type * as agent_catalogNode from "../agent/catalogNode.js";
 import type * as agent_core from "../agent/core.js";
 import type * as agent_enroll from "../agent/enroll.js";
 import type * as agent_http from "../agent/http.js";
@@ -72,6 +73,7 @@ declare const fullApi: ApiFromModules<{
   "agent/bootstrap": typeof agent_bootstrap;
   "agent/catalog": typeof agent_catalog;
   "agent/catalogCore": typeof agent_catalogCore;
+  "agent/catalogNode": typeof agent_catalogNode;
   "agent/core": typeof agent_core;
   "agent/enroll": typeof agent_enroll;
   "agent/http": typeof agent_http;

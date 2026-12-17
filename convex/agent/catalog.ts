@@ -1,12 +1,11 @@
 import { v } from "convex/values";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
-import { internalAction, internalMutation, internalQuery, type QueryCtx } from "../_generated/server";
+import { internalMutation, internalQuery, type QueryCtx } from "../_generated/server";
 import { vActor, type Actor } from "../lib/actor";
 import { audit } from "../lib/audit";
 import { b64decode, toHex } from "../lib/crypto";
 import { fail } from "../lib/errors";
-import { sha256HexOfBlob } from "../lib/sha256";
 import { checkArgs } from "../lib/validate";
 import { AGENT_PACKAGE, APPROVAL_WINDOW_MS } from "../mdm/catalog";
 import { vChannel } from "./schema";
@@ -128,7 +127,7 @@ async function classifyUpload(ctx: QueryCtx, up: Upload) {
   return { app, newPackage: false, certChange, refuse: certChange && !app.isAgent };
 }
 
-type Pre =
+export type Pre =
   | { ok: true; needsApproval: boolean; sha256: string }
   | { ok: false; code: "CONFLICT" | "VALIDATION"; message: string };
 
@@ -220,40 +219,6 @@ export const commitVersion = internalMutation({
       meta: { type: "catalog_publish", tier: "destructive", packageName: up.packageName, newPackage, certChange },
     });
     return { versionId, appId: app?._id, status: "pending_approval" as const, commandId, approvalDeadline };
-  },
-});
-
-// Re-hashes the stored blob (streaming, so a 100 MB APK never sits in memory) and only then adds it to the catalog.
-export const finalize = internalAction({
-  args: { actor: vActor, args: v.object({ uploadId: v.id("agentUploads"), storageId: v.id("_storage") }) },
-  handler: async (ctx, { actor, args }): Promise<{ versionId: Id<"agentAppVersions">; appId?: Id<"agentApps">; status: "active" | "pending_approval"; commandId?: Id<"mdmCommands">; approvalDeadline?: number }> => {
-    const discard = (reason: string) => ctx.runMutation(internal.agent.catalog.discardUpload, { actor, uploadId: args.uploadId, storageId: args.storageId, reason });
-    const pre: Pre = await ctx.runQuery(internal.agent.catalog.loadUpload, args);
-    if (!pre.ok) {
-      await discard(pre.message);
-      return fail(pre.code, pre.message);
-    }
-    if (pre.needsApproval && actor.via !== "portal") {
-      await discard("needs portal approval");
-      return fail("FORBIDDEN", "Adding a new package or changing the agent signing certificate needs approval, which is only available from the MyMoonlit portal");
-    }
-    const blob = await ctx.storage.get(args.storageId);
-    if (!blob) return fail("NOT_FOUND", "The uploaded file was not found. Upload it again");
-    if (blob.size > MAX_APK_BYTES) {
-      await discard("too large");
-      return fail("VALIDATION", "The APK is larger than 100 MB");
-    }
-    const head = new Uint8Array(await blob.slice(0, 4).arrayBuffer());
-    if (!(head[0] === 0x50 && head[1] === 0x4b && head[2] === 3 && head[3] === 4)) {
-      await discard("not an APK");
-      return fail("VALIDATION", "The file is not an APK (zip archive)");
-    }
-    const actual = await sha256HexOfBlob(blob);
-    if (actual !== pre.sha256) {
-      await discard("sha256 mismatch");
-      return fail("VALIDATION", "The SHA-256 of the uploaded file does not match the declared value");
-    }
-    return ctx.runMutation(internal.agent.catalog.commitVersion, { actor, uploadId: args.uploadId, storageId: args.storageId, size: blob.size });
   },
 });
 

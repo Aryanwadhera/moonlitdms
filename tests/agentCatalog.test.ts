@@ -37,7 +37,7 @@ async function upload(o: Up = {}) {
     },
   });
   const storageId = await t.run((ctx) => ctx.storage.store(new Blob([bytes as BlobPart])));
-  const fin = () => t.action(internal.agent.catalog.finalize, { actor, args: { uploadId: u.uploadId, storageId } });
+  const fin = () => t.action(internal.agent.catalogNode.finalize, { actor, args: { uploadId: u.uploadId, storageId } });
   return { u, storageId, fin };
 }
 const exists = (storageId: any) => t.run(async (ctx) => (await ctx.storage.get(storageId)) !== null);
