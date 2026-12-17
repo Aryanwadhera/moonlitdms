@@ -185,7 +185,7 @@ export function commandLabel(type: string, app?: { packageName: string; versionN
     lock: "Lock",
     start_lost_mode: "Lost mode on",
     stop_lost_mode: "Lost mode off",
-    support_session: "Support session",
+    support_session: "Open support mode",
     wipe: "Erase device",
     release: "Release device",
     clear_app_data: "Clear app data",
