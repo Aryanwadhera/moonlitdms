@@ -6,6 +6,7 @@ import { errorResponse, jsonResponse } from "./lib/http";
 import { rejectSecretKeys } from "./lib/validate";
 import { downloadHttp, preflight, uploadHttp } from "./files";
 import { ops } from "./rpc";
+import { mdmPubsub } from "./mdm/pubsub";
 
 const http = httpRouter();
 
@@ -59,5 +60,8 @@ http.route({ path: "/files/upload", method: "POST", handler: uploadHttp });
 http.route({ path: "/files/upload", method: "OPTIONS", handler: preflight });
 http.route({ path: "/files/download", method: "GET", handler: downloadHttp });
 http.route({ path: "/files/download", method: "OPTIONS", handler: preflight });
+
+// Google Pub/Sub push for AMAPI notifications (OIDC-verified in mdm/pubsub.ts).
+http.route({ path: "/mdm/pubsub", method: "POST", handler: mdmPubsub });
 
 export default http;

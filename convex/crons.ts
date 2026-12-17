@@ -45,7 +45,7 @@ export const expireInsurance = internalMutation({
     const now = Date.now();
     const rows = await ctx.db
       .query("deviceInsurance")
-      .withIndex("by_status_end", (q) => q.eq("status", "active").lt("endDate", now))
+      .withIndex("by_status_end", (q) => q.eq("status", "active").gte("endDate", 0).lt("endDate", now))
       .take(BATCH);
     let expired = 0;
     for (const r of rows) {
@@ -62,4 +62,6 @@ const crons = cronJobs();
 crons.interval("cleanup expired nonces and tickets", { hours: 1 }, internal.crons.cleanupExpired);
 crons.daily("purge deleted files", { hourUTC: 3, minuteUTC: 0 }, internal.crons.purgeDeletedFiles);
 crons.daily("expire insurance", { hourUTC: 3, minuteUTC: 30 }, internal.crons.expireInsurance);
+crons.interval("mdm reconcile", { minutes: 15 }, internal.mdm.sync.reconcile, {});
+crons.interval("mdm expire commands", { minutes: 10 }, internal.mdm.commands.expireStale, {});
 export default crons;

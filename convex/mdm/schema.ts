@@ -117,5 +117,6 @@ export const mdmTables = {
     doneAt: v.optional(v.number()),
   })
     .index("by_device", ["deviceId", "requestedAt"])
-    .index("by_status", ["status"]),
+    .index("by_status", ["status"])
+    .index("by_operation", ["providerOperation"]),
 };

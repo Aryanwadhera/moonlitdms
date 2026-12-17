@@ -6,3 +6,5 @@ node_modules/
 *service-account*.json
 .DS_Store
 coverage/
+.claude/
+.convex/
