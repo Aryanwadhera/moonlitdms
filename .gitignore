@@ -8,3 +8,13 @@ node_modules/
 coverage/
 .claude/
 .convex/
+
+# android
+*.jks
+*.keystore
+keystore.properties
+local.properties
+android/.gradle
+android/build
+android/app/build
+android/.kotlin
