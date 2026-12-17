@@ -28,6 +28,8 @@ export const agentTables = {
     supportPin: v.optional(vSupportPin),
     // Bumped when the PIN changes, so the policy version the agent sees changes and it refetches.
     pinRev: v.optional(v.number()),
+    // Last time agent.deviceInfo.view was audited for this device (at most one entry per 10 minutes).
+    deviceInfoViewedAt: v.optional(v.number()),
   })
     .index("by_device", ["deviceId"])
     .index("by_thumbprint", ["thumbprint"]),

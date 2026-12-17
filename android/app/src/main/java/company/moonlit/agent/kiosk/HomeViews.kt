@@ -184,6 +184,7 @@ internal class SupportView(
     private val onReturn: () -> Unit,
     private val onLockNow: () -> Unit,
     private val onExtend: () -> Unit,
+    private val onDeviceDetails: () -> Unit,
 ) {
     private val banner = Brand.text(ctx, "", 24f, face = Brand.SANS_LIGHT)
     private val clock = Brand.text(ctx, "", 40f, face = Brand.SANS_LIGHT)
@@ -221,6 +222,7 @@ internal class SupportView(
         if (wasRevoked != r) {
             wasRevoked = r
             buttons.removeAllViews()
+            addButton("Device details", primary = true) { onDeviceDetails() }
             addButton("Lock now", primary = true) { onLockNow() }
             addButton("Extend") { onExtend() }
             addButton("Settings") { onSettings() }

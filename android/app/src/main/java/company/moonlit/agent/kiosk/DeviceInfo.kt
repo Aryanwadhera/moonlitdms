@@ -46,6 +46,18 @@ object DeviceInfo {
         return out
     }
 
+    /** Facts the tablet knows itself, for the unlocked Device details screen. */
+    fun liveRows(ctx: Context): List<Pair<String, String>> {
+        val out = ArrayList<Pair<String, String>>()
+        row(out, "Battery") { battery(ctx) }
+        row(out, "Free storage") { freeStorage() }
+        row(out, "Wi-Fi") { network(ctx) }
+        row(out, "Android") { "${Build.VERSION.RELEASE} (patch ${Build.VERSION.SECURITY_PATCH})" }
+        row(out, "Agent") { "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})" }
+        row(out, "Passport OS") { kioskVersion(ctx) }
+        return out
+    }
+
     fun kioskVersion(ctx: Context): String {
         val pkg = ctx.graph.policy()?.kiosk?.pkg ?: return "not configured"
         val info = runCatching { ctx.packageManager.getPackageInfo(pkg, 0) }.getOrNull() ?: return "not installed"

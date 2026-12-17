@@ -231,7 +231,7 @@ by <label> — relocks at HH:MM"** with **Lock now** and **Extend** (adds the sa
 code needed while unlocked).
 
 **HOME while unlocked.** The agent stays the persistent preferred HOME the whole time, and its HOME shows an unlocked screen:
-the banner and countdown, Lock now, Extend, Settings, Wi-Fi, Sync now, Return to kiosk, and a **grid of every launchable app**
+the banner and countdown, **Device details**, Lock now, Extend, Settings, Wi-Fi, Sync now, Return to kiosk, and a **grid of every launchable app**
 (the stock launcher, Settings, browsers, other apps). Why not clear the HOME preference and fall back to the stock Lenovo
 launcher: with no preferred HOME Android shows a "Select home app" chooser, and the stock launcher's package is not known or
 guaranteed on every tablet, so Home could land on a chooser or nothing. A grid we draw always exists, needs no change to the
@@ -292,9 +292,23 @@ This is **unverified for this app**, which is why step 1 above is mandatory on a
 happens: register the app in a Google Play Console (one-time US$25) so Play Protect can verify it. That is a founder
 decision.
 
+## Device details (unlocked mode only, v1.3.0)
+
+The unlocked home screen (after a correct exit code or a remote `support_session`) has a prominent **Device details** button.
+It opens `DeviceDetailsActivity`, which fetches `GET /agent/v1/device-info` (device-signed like `/policy`) and shows
+**Device**, **Store & assignment**, **Purchase & warranty** (warranty end with "Expires in N days" / "Expired"), **Insurance**
+(insurer, coverage, dates, status, "Policy •••• 1234", broker, open claims) and **Data plans** (carrier, plan, number,
+allowance, renewal, "SIM •••• 5678"), plus a live "This tablet, right now" block (battery, storage, Wi-Fi, Android, agent and
+Passport OS versions). Missing fields read "Not recorded". There is a Refresh button, a loading state, and an error state
+with Retry (friendly text, never a raw error; after a failed refresh the last good details stay on screen). The server never
+sends full policy numbers, ICCIDs or IMEIs, money, notes or files, so none can be shown. The screen is not reachable from the
+no-code Device panel; it checks the session every second and, once the session ends, closes itself and sends HOME to relock.
+Calendar dates are shown as the stored UTC day. Formatting is unit-tested in `DeviceDetailsTest`.
+
 ## Known gaps and things not verified without hardware
 
 - Nothing has been run on a device. All Android-framework behavior below is written from the API docs only.
+- The Device details screen (layout on a real tablet, the self-close on relock, and the live endpoint with real data) has not been run on a device; dates assume the server stores calendar days as UTC midnight.
 - Provisioning flow (`GET_PROVISIONING_MODE`, `ADMIN_POLICY_COMPLIANCE`, admin extras delivery) on real Android 10 to 15.
 - Everything in "Install robustness (v1.2.1)": whether adding the Play Protect packages to the lock-task allowlist is what
   unblocks the install, the confirmation intent while in lock task, and Exit kiosk from the Setup screen, are untested on hardware.

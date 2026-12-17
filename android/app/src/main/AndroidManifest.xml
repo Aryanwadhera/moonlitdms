@@ -104,6 +104,8 @@
             </intent-filter>
         </activity>
 
+        <!-- Unlocked mode only: closes itself the moment the session ends. -->
+        <activity android:name=".kiosk.DeviceDetailsActivity" android:exported="false" android:excludeFromRecents="true" />
         <activity android:name=".kiosk.PinActivity" android:exported="false" android:excludeFromRecents="true" />
         <!-- Action notice: translucent, non-focusable banner on top of the kiosk app (lock-task permitted). -->
         <activity

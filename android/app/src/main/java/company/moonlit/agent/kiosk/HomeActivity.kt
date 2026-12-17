@@ -85,6 +85,7 @@ class HomeActivity : AppCompatActivity() {
             onReturn = { Kiosk.launch(this, graph.policy()) },
             onLockNow = { SupportSession.end(this) },
             onExtend = { SupportSession.extend(this); route() },
+            onDeviceDetails = { if (SupportSession.isActive(this)) startActivity(Intent(this, DeviceDetailsActivity::class.java)) },
         )
         for (v in listOf(statusPage, setup.view, panel.view, support.view)) {
             v.visibility = View.GONE

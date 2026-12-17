@@ -122,6 +122,15 @@ export const policyHttp = httpAction(async (ctx, request) => {
   }
 });
 
+export const deviceInfoHttp = httpAction(async (ctx, request) => {
+  try {
+    const id = await verifyAgent(ctx, request, await request.text());
+    return ok(await ctx.runMutation(internal.agent.core.deviceInfoFor, { agentDeviceId: id }));
+  } catch (e) {
+    return failure(e, "agent.deviceInfo");
+  }
+});
+
 // GET /agent/v1/apps/{appId}/{versionCode}
 export const appsHttp = httpAction(async (ctx, request) => {
   try {

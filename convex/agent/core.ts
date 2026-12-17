@@ -326,6 +326,78 @@ export const policyFor = internalQuery({
   },
 });
 
+const DEVICE_INFO_AUDIT_MS = 10 * 60 * 1000;
+const OPEN_CLAIM_STATUSES = ["draft", "filed", "approved"];
+const last4 = (s: string | undefined) => (s ? s.slice(-4) : undefined);
+
+/** GET /agent/v1/device-info: what store staff may see while the tablet is unlocked. Read-only except the deduped audit entry. No money, no sealed value, no notes, no files. */
+export const deviceInfoFor = internalMutation({
+  args: { agentDeviceId: v.id("agentDevices") },
+  handler: async (ctx, a) => {
+    const ad = await liveAgent(ctx, a.agentDeviceId);
+    const d = await ctx.db.get(ad.deviceId);
+    if (!d) fail("AGENT_REVOKED", "This device is not managed");
+    const loc = d.locationId ? await ctx.db.get(d.locationId) : null;
+
+    const ins = (await ctx.db.query("deviceInsurance").withIndex("by_device", (q) => q.eq("deviceId", d._id)).collect())
+      .filter((r) => r.status === "active")
+      .sort((x, y) => y.startDate - x.startDate)[0];
+    let insurance: Record<string, unknown> | undefined;
+    if (ins) {
+      const claims = await ctx.db.query("insuranceClaims").withIndex("by_insurance", (q) => q.eq("insuranceId", ins._id)).collect();
+      insurance = {
+        insurer: ins.insurer,
+        coverageType: ins.coverageType,
+        startDate: ins.startDate,
+        endDate: ins.endDate,
+        status: ins.status,
+        policyNumberLast4: ins.policyNumberLast4,
+        brokerContact: ins.brokerContact,
+        openClaims: claims.filter((c) => OPEN_CLAIM_STATUSES.includes(c.status)).length,
+      };
+    }
+    const dataPlans = (await ctx.db.query("deviceConnections").withIndex("by_device", (q) => q.eq("deviceId", d._id)).collect())
+      .filter((c) => c.kind === "data_plan" && c.status === "active")
+      .map((c) => ({
+        provider: c.provider,
+        label: c.label,
+        planName: c.planName,
+        phoneNumber: c.phoneNumber,
+        dataAllowance: c.dataAllowance,
+        renewalDate: c.renewalDate,
+        status: c.status,
+        iccidLast4: c.iccidLast4,
+      }));
+
+    const now = Date.now();
+    if (ad.deviceInfoViewedAt === undefined || now - ad.deviceInfoViewedAt >= DEVICE_INFO_AUDIT_MS) {
+      await ctx.db.patch(ad._id, { deviceInfoViewedAt: now });
+      await audit(ctx, { actor: agentActor(ad._id), action: "agent.deviceInfo.view", targetType: "device", targetId: d._id, deviceId: d._id, meta: { sections: ["device", "location", "assignment", "purchase", "warranty", "insurance", "dataPlans"] } });
+    }
+
+    return {
+      device: {
+        assetTag: d.assetTag,
+        name: d.name,
+        type: d.type,
+        make: d.make,
+        model: d.model,
+        serial: d.serial,
+        imeiLast4: last4(d.imei),
+        status: d.status,
+        purpose: d.purpose,
+      },
+      ...(loc ? { location: { name: loc.name, address: loc.address } } : {}),
+      assignment: { assigneeName: d.assigneeName, assigneeTeam: d.assigneeTeam },
+      purchase: { purchaseDate: d.purchaseDate, vendor: d.vendor },
+      warranty: { warrantyEnd: d.warrantyEnd, warrantyProvider: d.warrantyProvider },
+      ...(insurance ? { insurance } : {}),
+      dataPlans,
+      ...(d.passportLabel ? { passport: { label: d.passportLabel } } : {}),
+    };
+  },
+});
+
 export const appFor = internalQuery({
   args: { agentDeviceId: v.id("agentDevices"), appId: v.string(), versionCode: v.number() },
   handler: async (ctx, a) => {

@@ -102,6 +102,9 @@ class DmsClient(
         return PolicyFetch(json.optLong("version", 0), policy, json.optJSONObject("supportPin"), kioskApp, json.optJSONArray("supportPins"))
     }
 
+    /** `GET /agent/v1/device-info`: the read-only details store staff see while the tablet is unlocked. */
+    suspend fun deviceInfo(): JSONObject = signedGet("/agent/v1/device-info")
+
     suspend fun appRelease(appId: String, versionCode: Long): AppRelease {
         val j = signedGet("/agent/v1/apps/" + java.net.URLEncoder.encode(appId, "UTF-8") + "/" + versionCode)
         return AppRelease(
