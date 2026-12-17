@@ -1,42 +1,57 @@
 package company.moonlit.agent.kiosk
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
-import android.graphics.Color
+import android.graphics.BitmapFactory
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import company.moonlit.agent.BuildConfig
+import company.moonlit.agent.R
 import company.moonlit.agent.graph
 import company.moonlit.agent.setup.EnrollActivity
+import company.moonlit.agent.sync.AgentService
 
 /**
- * The persistent HOME activity. It starts the kiosk package in lock task and, because it is HOME, is what
- * the system returns to when the kiosk exits, at which point it relaunches the kiosk. When the kiosk app is
- * not installed it shows the policy's fallbackUrl full screen in lock task.
+ * The persistent HOME activity, and the one screen the agent draws itself in normal operation. It is the HOME app, so:
+ *  - at boot it shows the startup splash once, then starts the kiosk app in lock task;
+ *  - while the kiosk app is not installed it shows the Setup screen (the agent installs the kiosk app on its own);
+ *  - a Home press while the kiosk runs shows the read-only Device panel (no PIN);
+ *  - during a support session it is the support screen.
+ * There is no web page anywhere: the kiosk is always a native app.
  */
 class HomeActivity : AppCompatActivity() {
     private val handler = Handler(Looper.getMainLooper())
-    private lateinit var status: TextView
-    private lateinit var enrollButton: Button
-    private var web: WebView? = null
-    private var webHost: String? = null
     private lateinit var root: FrameLayout
+    private lateinit var statusPage: LinearLayout
+    private lateinit var statusText: TextView
+    private lateinit var enrollButton: Button
+    private lateinit var setup: SetupView
+    private lateinit var panel: PanelView
+    private lateinit var support: SupportView
+    private var splash: View? = null
+    private var splashing = false
+    private var panelOpen = false
+    private var forceRelaunch = false
+    private var lastTouchAt = System.currentTimeMillis()
+    private var panelRefreshedAt = 0L
     private val taps = CornerTapDetector()
     private val launchTimes = ArrayDeque<Long>()
     private val routeRunnable = Runnable { route() }
+    private val launchRunnable = Runnable { launchKiosk() }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -44,131 +59,236 @@ class HomeActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {} // HOME never finishes
         })
-        root = FrameLayout(this).apply { setBackgroundColor(Color.parseColor("#0B1020")) }
-        status = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            textSize = 22f
-            gravity = Gravity.CENTER
+        root = FrameLayout(this).apply { setBackgroundColor(Brand.BG) }
+
+        statusPage = Brand.page(this).apply { gravity = Gravity.CENTER }
+        statusPage.addView(Brand.dot(this, 48))
+        statusText = Brand.text(this, "", 24f, face = Brand.SANS_LIGHT)
+        statusPage.addView(statusText)
+        enrollButton = Brand.button(this, "Enroll this device") { startActivity(Intent(this, EnrollActivity::class.java)) }
+        statusPage.addView(enrollButton, LinearLayout.LayoutParams(Brand.dp(this, 260), Brand.dp(this, 56)).apply { topMargin = Brand.dp(this@HomeActivity, 24) })
+
+        setup = SetupView(this) { KioskSetup.wake.trySend(Unit) }
+        panel = PanelView(this, onBack = { backToKiosk() }, onSync = { syncNow() }, onStaffExit = { staffExit() })
+        support = SupportView(
+            this,
+            revoked = { graph.store.revoked },
+            onSettings = { openSettings(Settings.ACTION_SETTINGS) },
+            onWifi = { openSettings(Settings.ACTION_WIFI_SETTINGS) },
+            onSync = { AgentService.requestSync(this) },
+            onReenroll = { startActivity(Intent(this, EnrollActivity::class.java)) },
+            onReturn = { Kiosk.launch(this, graph.policy()) },
+            onLockNow = { SupportSession.end(this) },
+        )
+        for (v in listOf(statusPage, setup.view, panel.view, support.view)) {
+            v.visibility = View.GONE
+            root.addView(v, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         }
-        enrollButton = Button(this).apply {
-            text = "Enroll this device"
-            visibility = View.GONE
-            setOnClickListener { startActivity(Intent(context, EnrollActivity::class.java)) }
-        }
-        root.addView(status, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
-        root.addView(enrollButton, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM).apply { bottomMargin = 160 })
+
         // Hidden hot zone, bottom-right. Seven quick taps open the support PIN prompt.
         val zone = View(this)
         zone.setOnTouchListener { _, ev ->
             if (ev.action == MotionEvent.ACTION_DOWN && taps.onTap(System.currentTimeMillis())) openPin()
             true
         }
-        val size = (96 * resources.displayMetrics.density).toInt()
+        val size = Brand.dp(this, 96)
         root.addView(zone, FrameLayout.LayoutParams(size, size, Gravity.BOTTOM or Gravity.END))
         setContentView(root)
+
+        consumeIntent(intent)
+        maybeShowSplash()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        consumeIntent(intent)
+    }
+
+    private fun consumeIntent(i: Intent?) {
+        if (i?.getBooleanExtra(EXTRA_RELAUNCH, false) == true) {
+            forceRelaunch = true
+            panelOpen = false
+            i.removeExtra(EXTRA_RELAUNCH)
+        }
     }
 
     override fun onResume() {
         super.onResume()
         KioskState.agentScreenVisible = true
-        route()
+        lastTouchAt = System.currentTimeMillis()
+        if (!splashing) route()
     }
 
     override fun onPause() {
         KioskState.agentScreenVisible = false
-        handler.removeCallbacksAndMessages(null)
+        handler.removeCallbacks(routeRunnable)
+        handler.removeCallbacks(launchRunnable)
         super.onPause()
     }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        lastTouchAt = System.currentTimeMillis()
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        lastTouchAt = System.currentTimeMillis()
+        return super.dispatchKeyEvent(event)
+    }
+
+    // ---- startup splash ----
+
+    private fun maybeShowSplash() {
+        val store = graph.store
+        val boot = BootId.current(this)
+        if (!SplashLogic.shouldShow(boot, store.lastSplashBootId)) return
+        store.lastSplashBootId = boot
+        val dm = resources.displayMetrics
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeResource(resources, R.drawable.boot_logo, opts)
+        val (w, h) = SplashLogic.fit(dm.widthPixels, dm.heightPixels, opts.outWidth, opts.outHeight)
+        val layer = FrameLayout(this).apply { setBackgroundColor(Brand.BG); isClickable = true }
+        if (w > 0 && h > 0) {
+            val img = ImageView(this).apply {
+                setImageResource(R.drawable.boot_logo)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                contentDescription = null
+            }
+            layer.addView(img, FrameLayout.LayoutParams(w, h, Gravity.CENTER))
+        }
+        root.addView(layer, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        splash = layer
+        splashing = true
+        handler.postDelayed({
+            splashing = false
+            splash?.let { root.removeView(it) }
+            splash = null
+            if (KioskState.agentScreenVisible) route()
+        }, SplashLogic.DURATION_MS)
+    }
+
+    // ---- actions ----
 
     private fun openPin() {
         // No support PIN from the server means the support exit is disabled: the gesture does nothing.
         if (graph.supportPin() == null) return
-        startActivity(Intent(this, PinActivity::class.java), Kiosk.lockTaskOptions())
+        startActivity(Intent(this, PinActivity::class.java), Kiosk.startOptions(this))
+    }
+
+    private fun staffExit() {
+        if (HomeRouter.staffExitNeedsPin(graph.supportPin() != null)) openPin() else panel.say(HomeRouter.NO_PIN_MESSAGE)
+    }
+
+    private fun syncNow() {
+        AgentService.requestSync(this)
+        panel.say("Syncing…")
+    }
+
+    private fun backToKiosk() {
+        panelOpen = false
+        forceRelaunch = true
+        route()
+    }
+
+    private fun openSettings(action: String) {
+        runCatching { startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    }
+
+    // ---- routing ----
+
+    private fun show(v: View) {
+        for (x in listOf(statusPage, setup.view, panel.view, support.view)) x.visibility = if (x === v) View.VISIBLE else View.GONE
     }
 
     private fun showStatus(text: String, enroll: Boolean = false) {
-        hideWeb()
-        status.text = text
+        statusText.text = text
         enrollButton.visibility = if (enroll) View.VISIBLE else View.GONE
+        show(statusPage)
     }
 
     private fun route() {
-        handler.removeCallbacksAndMessages(null)
+        handler.removeCallbacks(routeRunnable)
         val g = graph
         val store = g.store
-        when {
-            store.lostMode -> startActivity(Intent(this, LostActivity::class.java), Kiosk.lockTaskOptions())
-            !store.isEnrolled -> showStatus("Moonlit Agent\nNot enrolled yet", enroll = g.dpm.isOwner || BuildConfig.DEBUG)
-            else -> {
-                val policy = g.policy()
-                val fallback = policy?.kiosk?.fallbackUrl
-                if (policy?.kiosk?.pkg != null && packageManager.getLaunchIntentForPackage(policy.kiosk.pkg!!) != null) {
-                    launchKioskThrottled(policy)
-                } else if (fallback != null && WebGuard.allowedHost(fallback) != null) {
-                    showWeb(fallback)
-                    // Poll for the kiosk app to appear (it may be installing).
-                    handler.postDelayed(routeRunnable, 30_000)
+        val now = System.currentTimeMillis()
+        val policy = g.policy()
+        val pkg = policy?.kiosk?.pkg
+        val installed = pkg != null && packageManager.getLaunchIntentForPackage(pkg) != null
+        val relaunch = forceRelaunch
+        val r = HomeRouter.decide(
+            lost = store.lostMode,
+            enrolled = store.isEnrolled,
+            kioskInstalled = installed,
+            supportActive = SupportSession.isActive(this),
+            forceRelaunch = relaunch,
+            panelOpen = panelOpen,
+            kioskLaunchedAt = KioskState.kioskLaunchedAt,
+            nowMs = now,
+        )
+        forceRelaunch = false
+        if (r != HomeRoute.PANEL) panelOpen = false
+        when (r) {
+            HomeRoute.LOST -> startActivity(Intent(this, LostActivity::class.java), Kiosk.lockTaskOptions())
+            HomeRoute.NOT_ENROLLED -> showStatus("Moonlit Agent\nNot enrolled yet", enroll = g.dpm.isOwner || BuildConfig.DEBUG)
+            HomeRoute.SETUP -> {
+                show(setup.view)
+                setup.render(now)
+                if (g.dpm.dpm.isLockTaskPermitted(packageName)) runCatching { startLockTask() }
+                handler.postDelayed(routeRunnable, 1_000)
+            }
+            HomeRoute.SUPPORT -> {
+                show(support.view)
+                val left = SupportTiming.remainingMs(store.supportUntil, now)
+                if (left <= 0) {
+                    SupportSession.end(this)
                 } else {
-                    showStatus("Moonlit Agent\nWaiting for policy")
-                    handler.postDelayed(routeRunnable, 10_000)
+                    support.render(left)
+                    handler.postDelayed(routeRunnable, 1_000)
                 }
             }
+            HomeRoute.PANEL -> {
+                if (!panelOpen) {
+                    panelOpen = true
+                    panelRefreshedAt = 0
+                    lastTouchAt = now
+                    panel.say("")
+                }
+                show(panel.view)
+                if (now - lastTouchAt >= HomeRouter.PANEL_IDLE_MS) {
+                    backToKiosk()
+                    return
+                }
+                if (now - panelRefreshedAt >= 3_000) {
+                    panelRefreshedAt = now
+                    panel.refresh()
+                }
+                handler.postDelayed(routeRunnable, 1_000)
+            }
+            HomeRoute.LAUNCH_KIOSK -> launchKioskThrottled()
         }
     }
 
-    private fun launchKioskThrottled(policy: company.moonlit.agent.policy.Policy) {
+    private fun launchKioskThrottled() {
         val now = System.currentTimeMillis()
         while (launchTimes.isNotEmpty() && now - launchTimes.first() > 30_000) launchTimes.removeFirst()
         // A crash-looping kiosk must not spin the CPU: after 5 launches in 30s, wait 5s between tries.
         val delay = if (launchTimes.size >= 5) 5_000L else 250L
-        showStatus("Starting kiosk...")
-        handler.postDelayed({
-            launchTimes.addLast(System.currentTimeMillis())
-            if (!Kiosk.launch(this, policy)) route()
-        }, delay)
+        showStatus("Starting Passport OS…")
+        handler.removeCallbacks(launchRunnable)
+        handler.postDelayed(launchRunnable, delay)
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun showWeb(url: String) {
-        webHost = WebGuard.allowedHost(url)
-        status.text = ""
-        enrollButton.visibility = View.GONE
-        val w = web ?: WebView(this).also {
-            it.settings.javaScriptEnabled = true
-            it.settings.domStorageEnabled = true
-            // Locked down: no file/content access, no mixed content, no JS bridge, no remote debugging in release.
-            it.settings.allowFileAccess = false
-            it.settings.allowContentAccess = false
-            @Suppress("DEPRECATION")
-            it.settings.allowFileAccessFromFileURLs = false
-            @Suppress("DEPRECATION")
-            it.settings.allowUniversalAccessFromFileURLs = false
-            it.settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
-            it.webViewClient = object : WebViewClient() {
-                // Keep top-level navigation (including redirects) on the fallback URL's host; block everything else.
-                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-                    !WebGuard.isAllowed(webHost, request.url.toString())
-            }
-            root.addView(it, 0, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            web = it
-        }
-        if (w.url != url) w.loadUrl(url)
-        w.visibility = View.VISIBLE
-        if (graph.dpm.dpm.isLockTaskPermitted(packageName)) runCatching { startLockTask() }
+    private fun launchKiosk() {
+        launchTimes.addLast(System.currentTimeMillis())
+        if (!Kiosk.launch(this, graph.policy())) route()
     }
 
-    private fun hideWeb() {
-        web?.visibility = View.GONE
-    }
+    companion object {
+        const val EXTRA_RELAUNCH = "relaunch"
 
-    override fun onDestroy() {
-        web?.destroy()
-        super.onDestroy()
+        /** An internal intent that sends Home straight to the kiosk app (not to the Device panel). */
+        fun relaunchIntent(ctx: Context): Intent =
+            Intent(ctx, HomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP).putExtra(EXTRA_RELAUNCH, true)
     }
 }

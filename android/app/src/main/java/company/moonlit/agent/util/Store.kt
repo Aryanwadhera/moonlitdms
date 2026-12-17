@@ -44,6 +44,16 @@ class AgentStore(private val kv: KvStore) {
         get() = kv.getString("assetTag")
         set(v) = kv.putString("assetTag", v)
 
+    /** Device name from the register response, when the server sends one. */
+    var deviceName: String?
+        get() = kv.getString("deviceName")
+        set(v) = kv.putString("deviceName", v)
+
+    /** `kioskApp` from `GET /agent/v1/policy` (the catalog's stable release of the kiosk package), raw JSON. */
+    var kioskAppJson: String?
+        get() = kv.getString("kioskAppJson")
+        set(v) = kv.putString("kioskAppJson", v)
+
     var pendingDmsUrl: String?
         get() = kv.getString("pendingDmsUrl")
         set(v) = kv.putString("pendingDmsUrl", v)
@@ -105,6 +115,24 @@ class AgentStore(private val kv: KvStore) {
     var supportUntil: Long
         get() = kv.getString("supportUntil")?.toLongOrNull() ?: 0L
         set(v) = kv.putString("supportUntil", v.toString())
+    var supportStartedAt: Long
+        get() = kv.getString("supportStartedAt")?.toLongOrNull() ?: 0L
+        set(v) = kv.putString("supportStartedAt", v.toString())
+    /** "pin" or "remote". */
+    var supportBy: String?
+        get() = kv.getString("supportBy")
+        set(v) = kv.putString("supportBy", v)
+    var supportBootId: String?
+        get() = kv.getString("supportBootId")
+        set(v) = kv.putString("supportBootId", v)
+    /** Local audit of the last support session, sent once as telemetry `supportSession` then cleared. */
+    var pendingSupportSession: String?
+        get() = kv.getString("pendingSupportSession")
+        set(v) = kv.putString("pendingSupportSession", v)
+    /** Boot id for which the startup splash was already shown. */
+    var lastSplashBootId: String?
+        get() = kv.getString("lastSplashBootId")
+        set(v) = kv.putString("lastSplashBootId", v)
     var pinFailures: Int
         get() = kv.getString("pinFailures")?.toIntOrNull() ?: 0
         set(v) = kv.putString("pinFailures", v.toString())
@@ -148,7 +176,8 @@ class AgentStore(private val kv: KvStore) {
         listOf(
             "dmsUrl", "agentDeviceId", "assetTag", "pendingDmsUrl", "pendingEnrollToken", "policyJson",
             "policyVersion", "policyVersionApplied", "appliedRestrictions", "lostMode", "lostMessage", "lostPhone",
-            "supportUntil", "catalogPackages", "errors", "revoked", "supportPinJson",
+            "supportUntil", "catalogPackages", "errors", "revoked", "supportPinJson", "deviceName", "kioskAppJson",
+            "supportStartedAt", "supportBy", "supportBootId", "pendingSupportSession",
         ).forEach { kv.putString(it, null) }
     }
 
