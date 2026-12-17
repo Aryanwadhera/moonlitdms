@@ -3,6 +3,7 @@ import type { MutationCtx } from "../_generated/server";
 import { audit } from "../lib/audit";
 import { fail } from "../lib/errors";
 import { changedTopLevelKeys } from "../mdm/policies";
+import { stripPin } from "./pin";
 import { activeAgentFor } from "./util";
 
 /** Approved policy proposal: writes the body and bumps the version. The agents see the new policyVersion in their next heartbeat. */
@@ -13,7 +14,7 @@ export async function applyPolicyProposal(ctx: MutationCtx, c: Doc<"mdmCommands"
   if (curVersion !== p.baseVersion) fail("CONFLICT", "The policy changed after this proposal was made. Reject it and propose again");
   const now = Date.now();
   const version = curVersion + 1;
-  const changedKeys = changedTopLevelKeys(cur?.body, p.body);
+  const changedKeys = changedTopLevelKeys(stripPin(cur?.body), p.body);
   if (cur) await ctx.db.patch(cur._id, { body: p.body, version, updatedBySub: c.requestedBySub, updatedAt: now });
   else await ctx.db.insert("agentPolicies", { key: p.policyKey, displayName: p.policyKey, body: p.body, version, updatedBySub: c.requestedBySub, updatedAt: now });
   await audit(ctx, {
@@ -33,5 +34,5 @@ export async function applyPolicyAssign(ctx: MutationCtx, c: Doc<"mdmCommands">)
   const now = Date.now();
   await ctx.db.patch(c.deviceId, { mdmPolicyKey: key, updatedAt: now });
   const ad = await activeAgentFor(ctx, c.deviceId);
-  if (ad) await ctx.db.patch(ad._id, { policyKey: key });
+  if (ad) await ctx.db.patch(ad._id, { policyKey: key, policyAssignedAt: now });
 }

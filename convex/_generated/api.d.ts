@@ -15,6 +15,7 @@ import type * as agent_core from "../agent/core.js";
 import type * as agent_enroll from "../agent/enroll.js";
 import type * as agent_http from "../agent/http.js";
 import type * as agent_ops from "../agent/ops.js";
+import type * as agent_pin from "../agent/pin.js";
 import type * as agent_policies from "../agent/policies.js";
 import type * as agent_policyCore from "../agent/policyCore.js";
 import type * as agent_telemetry from "../agent/telemetry.js";
@@ -73,6 +74,7 @@ declare const fullApi: ApiFromModules<{
   "agent/enroll": typeof agent_enroll;
   "agent/http": typeof agent_http;
   "agent/ops": typeof agent_ops;
+  "agent/pin": typeof agent_pin;
   "agent/policies": typeof agent_policies;
   "agent/policyCore": typeof agent_policyCore;
   "agent/telemetry": typeof agent_telemetry;

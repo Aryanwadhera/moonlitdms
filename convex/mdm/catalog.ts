@@ -1,4 +1,5 @@
 import { fail } from "../lib/errors";
+import { validateSupportPin } from "../agent/pin";
 import { LIMITS } from "../shared";
 
 // The one place that defines every command type: its tier, who may issue it, the typed phrase and the allowed params.
@@ -50,6 +51,13 @@ function lostMode(raw: unknown): Params {
     if (s) out[k] = s;
   }
   return out;
+}
+
+const PACKAGE_RE = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/;
+function packageName(raw: unknown): string {
+  const pk = text(obj(raw).packageName, "packageName", { required: true, max: 200 })!;
+  if (!PACKAGE_RE.test(pk)) fail("VALIDATION", "params.packageName is not a valid Android package name");
+  return pk;
 }
 
 const AGENT_ONLY = ["agent"] as const;
@@ -112,30 +120,27 @@ export const COMMAND_CATALOG = {
     tier: "destructive",
     phrase: "typeAndAssetTag",
     providers: ALL_PROVIDERS,
-    sanitize: (raw) => {
-      const pk = obj(raw).packageNames;
-      if (!Array.isArray(pk) || pk.length === 0 || pk.length > 20 || pk.some((x) => typeof x !== "string" || x.length === 0 || x.length > STR)) {
-        fail("VALIDATION", "params.packageNames must be 1 to 20 package names");
-      }
-      return { packageNames: pk };
-    },
+    sanitize: (raw) => ({ packageName: packageName(raw) }),
   },
   uninstall_app: {
     tier: "destructive",
     phrase: "typeAndAssetTag",
     providers: AGENT_ONLY,
     sanitize: (raw) => {
-      const packageName = text(obj(raw).packageName, "packageName", { required: true })!;
-      if (packageName === AGENT_PACKAGE) fail("VALIDATION", "The agent cannot uninstall itself. Use release");
-      return { packageName };
+      const pk = packageName(raw);
+      if (pk === AGENT_PACKAGE) fail("VALIDATION", "The agent cannot uninstall itself. Use release");
+      return { packageName: pk };
     },
   },
+  // Server-side only (never delivered to the agent): on approval the current agent is revoked and the device accepts a new
+  // registration for 24 hours. This is the only way to replace a live agent.
+  reenroll: { tier: "destructive", phrase: "typeAndAssetTag", providers: AGENT_ONLY, sanitize: none },
   reset_unlock_pin: {
     tier: "destructive",
     phrase: "typeAndAssetTag",
     providers: AGENT_ONLY,
-    // The caller sends only a hash of the new support PIN. The PIN itself never reaches moonlitdms.
-    sanitize: (raw) => ({ pinHash: text(obj(raw).pinHash, "pinHash", { required: true, max: 200 }) }),
+    // MyMoonlit sends only the PBKDF2 hash of the new support PIN. The PIN itself never reaches moonlitdms.
+    sanitize: (raw) => ({ pin: validateSupportPin(obj(raw).pin, "params.pin") }),
   },
   // Created by agent.policy.propose / agent.policy.assign (never by mdm.command.request).
   policy_change: { tier: "destructive", phrase: "none", providers: ALL_PROVIDERS, internal: true, sanitize: none },
@@ -162,6 +167,10 @@ export function requestPhrase(type: CommandType, assetTag: string): string | und
   if (rule === "none") return undefined;
   return rule === "assetTag" ? assetTag : `${type.toUpperCase()} ${assetTag}`;
 }
+
+/** Commands the server completes itself on approval; they are never delivered to the agent. */
+export const SERVER_SIDE_TYPES = ["reenroll", "reset_unlock_pin"] as const;
+export const REENROLL_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export const WIPE_RECENT_MS = 10 * 60 * 1000;
 export const APPROVAL_WINDOW_MS = 60 * 60 * 1000;

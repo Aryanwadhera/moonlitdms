@@ -7,6 +7,7 @@ import { fail } from "../lib/errors";
 import { processEnv } from "../mdm/env";
 import { vDevicePurpose } from "../shared";
 import { AGENT_PACKAGE } from "../mdm/catalog";
+import { validateSupportPin } from "./pin";
 import { DEFAULT_AGENT_POLICY_KEY, ensureAgentPolicySeeded } from "./util";
 
 const ENROLL_TTL_MS = 60 * 60 * 1000;
@@ -30,9 +31,20 @@ export function buildQrPayload(a: { downloadUrl: string; certSha256Hex: string; 
 export const create = internalMutation({
   args: {
     actor: vActor,
-    args: v.object({ deviceId: v.optional(v.id("devices")), purpose: v.optional(vDevicePurpose), policyKey: v.optional(v.string()) }),
+    args: v.object({
+      deviceId: v.optional(v.id("devices")),
+      purpose: v.optional(vDevicePurpose),
+      policyKey: v.optional(v.string()),
+      // Initial support PIN of the device: { alg, iterations, salt, hash } computed by MyMoonlit. Absent = support exit disabled.
+      supportPin: v.optional(v.any()),
+      // Standard tier: the asset tag, typed by the admin, when the token is for a specific asset.
+      phrase: v.optional(v.string()),
+    }),
   },
   handler: async (ctx, { actor, args }) => {
+    // Standard tier, portal only: a token can bind (and so take over) a device, so an API key never mints one.
+    if (actor.via !== "portal") fail("FORBIDDEN", "Creating an enrollment token is only available from the MyMoonlit portal");
+    const supportPin = args.supportPin === undefined ? undefined : validateSupportPin(args.supportPin, "supportPin");
     const policyKey = args.policyKey ?? DEFAULT_AGENT_POLICY_KEY;
     await ensureAgentPolicySeeded(ctx);
     const policy = await ctx.db.query("agentPolicies").withIndex("by_key", (q) => q.eq("key", policyKey)).first();
@@ -41,6 +53,7 @@ export const create = internalMutation({
       const d = await ctx.db.get(args.deviceId);
       if (!d) fail("NOT_FOUND", "Device not found");
       if (d.status === "retired" || d.retiredAt !== undefined) fail("CONFLICT", "A retired device cannot be enrolled");
+      if (args.phrase !== d.assetTag) fail("VALIDATION", "Type the device asset tag to confirm");
     }
 
     // The agent APK the QR installs: the highest stable release in the catalog.
@@ -61,6 +74,7 @@ export const create = internalMutation({
       deviceId: args.deviceId,
       purpose: args.purpose ?? "passport_kiosk",
       policyKey,
+      supportPin,
       expiresAt,
       createdBySub: actor.sub,
       createdAt: now,
@@ -71,7 +85,7 @@ export const create = internalMutation({
       targetType: "agentEnrollment",
       targetId: enrollmentId,
       deviceId: args.deviceId,
-      meta: { policyKey, purpose: args.purpose ?? "passport_kiosk", expiresAt, agentVersionCode: release.versionCode }, // never the token or the QR
+      meta: { policyKey, supportPin: supportPin !== undefined, purpose: args.purpose ?? "passport_kiosk", expiresAt, agentVersionCode: release.versionCode }, // never the token or the QR
     });
     const qrPayload = buildQrPayload({ downloadUrl, certSha256Hex: release.signingCertSha256, dmsUrl: dmsUrl!, enrollToken });
     return {

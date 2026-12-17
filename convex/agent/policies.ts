@@ -6,6 +6,7 @@ import { fail } from "../lib/errors";
 import { APPROVAL_WINDOW_MS } from "../mdm/catalog";
 import { changedTopLevelKeys } from "../mdm/policies";
 import { LIMITS } from "../shared";
+import { assertKioskFallbackUrl, stripPin } from "./pin";
 import { activeAgentFor, ensureAgentPolicySeeded } from "./util";
 
 const KEYS = new Set([
@@ -19,7 +20,6 @@ const KEYS = new Set([
   "reportLocation",
   "heartbeatSeconds",
   "pollSeconds",
-  "adminUnlockPinHash",
 ]);
 
 const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
@@ -29,12 +29,14 @@ const intIn = (x: unknown, lo: number, hi: number) => typeof x === "number" && N
 export function validatePolicyBody(body: unknown): Record<string, unknown> {
   if (!isObj(body)) return fail("VALIDATION", "Policy body must be a JSON object");
   if (JSON.stringify(body).length > 64 * 1024) fail("VALIDATION", "Policy body is too large");
+  if ("adminUnlockPinHash" in body) fail("VALIDATION", "The support PIN is per device and is not part of a policy. Use reset_unlock_pin");
   for (const k of Object.keys(body)) if (!KEYS.has(k)) fail("VALIDATION", `Unknown policy field: ${k}`);
   const b = body;
   if (b.kiosk !== undefined) {
     if (!isObj(b.kiosk) || typeof b.kiosk.mode !== "string" || (b.kiosk.package !== undefined && typeof b.kiosk.package !== "string")) {
       fail("VALIDATION", "kiosk must be an object with a mode and an optional package");
     }
+    if (b.kiosk.fallbackUrl !== undefined) assertKioskFallbackUrl(b.kiosk.fallbackUrl);
   }
   if (b.requiredApps !== undefined) {
     if (!Array.isArray(b.requiredApps) || b.requiredApps.length > 50 || b.requiredApps.some((a) => !isObj(a) || typeof a.appId !== "string" || !intIn(a.minVersionCode, 0, 2 ** 31 - 1))) {
@@ -50,14 +52,13 @@ export function validatePolicyBody(body: unknown): Record<string, unknown> {
   if (b.heartbeatSeconds !== undefined && !intIn(b.heartbeatSeconds, 15, 3600)) fail("VALIDATION", "heartbeatSeconds must be 15 to 3600");
   if (b.pollSeconds !== undefined && !intIn(b.pollSeconds, 5, 600)) fail("VALIDATION", "pollSeconds must be 5 to 600");
   if (b.systemUpdate !== undefined && (!isObj(b.systemUpdate) || typeof b.systemUpdate.type !== "string")) fail("VALIDATION", "systemUpdate must be an object with a type");
-  if (b.adminUnlockPinHash !== undefined && (typeof b.adminUnlockPinHash !== "string" || b.adminUnlockPinHash.length > 200)) fail("VALIDATION", "adminUnlockPinHash must be text");
   return b;
 }
 
 const view = (p: { key: string; displayName: string; body: unknown; version: number; updatedBySub: string; updatedAt: number }) => ({
   key: p.key,
   displayName: p.displayName,
-  body: p.body,
+  body: stripPin(p.body),
   version: p.version,
   updatedBySub: p.updatedBySub,
   updatedAt: p.updatedAt,
@@ -97,11 +98,11 @@ export const propose = internalMutation({
     const body = validatePolicyBody(args.body);
     await ensureAgentPolicySeeded(ctx);
     const cur = await ctx.db.query("agentPolicies").withIndex("by_key", (q) => q.eq("key", key)).first();
-    const changedKeys = changedTopLevelKeys(cur?.body, body);
+    const changedKeys = changedTopLevelKeys(stripPin(cur?.body), body);
     if (cur && changedKeys.length === 0) fail("VALIDATION", "The policy body has no changes");
     const now = Date.now();
     const open = await ctx.db.query("mdmCommands").withIndex("by_status", (q) => q.eq("status", "awaiting_approval")).take(200);
-    if (open.some((c) => c.type === "policy_change" && !c.deviceId && c.targetKey === key && c.approvalDeadline! >= now)) {
+    if (open.some((c) => c.type === "policy_change" && !c.deviceId && !(c.params as { mdm?: boolean } | undefined)?.mdm && c.targetKey === key && c.approvalDeadline! >= now)) {
       fail("CONFLICT", "A change to this policy is already awaiting approval");
     }
     const approvalDeadline = now + APPROVAL_WINDOW_MS;
@@ -130,7 +131,11 @@ export const propose = internalMutation({
   },
 });
 
-// Assigning an existing, unchanged policy: standard when the device has not applied any policy yet, destructive otherwise.
+// A device is "fresh" for 30 minutes after its agent registered, as long as no policy was ever assigned to it. Decided on the
+// server from its own records, never from what the device reports (policyVersionApplied).
+export const FRESH_WINDOW_MS = 30 * 60 * 1000;
+
+// Assigning an existing, unchanged policy: standard while the device is fresh, destructive otherwise.
 export const assign = internalMutation({
   args: { actor: vActor, args: v.object({ deviceId: v.id("devices"), key: v.string() }) },
   handler: async (ctx, { actor, args }) => {
@@ -144,9 +149,9 @@ export const assign = internalMutation({
     if (!policy) fail("NOT_FOUND", "Policy not found");
     if (ad.policyKey === args.key) fail("CONFLICT", "This device already uses that policy");
     const now = Date.now();
-    const fresh = !ad.policyKey || ad.policyVersionApplied === undefined;
+    const fresh = ad.policyAssignedAt === undefined && now - ad.registeredAt < FRESH_WINDOW_MS;
     if (fresh) {
-      await ctx.db.patch(ad._id, { policyKey: args.key });
+      await ctx.db.patch(ad._id, { policyKey: args.key, policyAssignedAt: now });
       await ctx.db.patch(device._id, { mdmPolicyKey: args.key, updatedAt: now });
       await audit(ctx, { actor, action: "agent.policy.assign", targetType: "device", targetId: device._id, deviceId: device._id, meta: { policyKey: args.key, tier: "standard" } });
       return { status: "done" as const, policyKey: args.key };

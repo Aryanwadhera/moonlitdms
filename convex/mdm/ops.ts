@@ -10,7 +10,7 @@ export const mdmOps: OpRegistry = {
   "mdm.connect.finish": { kind: "action", ref: internal.mdm.connect.finish },
   "mdm.policies.list": { kind: "mutation", ref: internal.mdm.policies.list }, // mutation: seeds the template on first use
   "mdm.policies.get": { kind: "mutation", ref: internal.mdm.policies.get },
-  "mdm.policies.update": { kind: "action", ref: internal.mdm.policies.update },
+  "mdm.policies.update": { kind: "mutation", ref: internal.mdm.policies.update },
   "mdm.enroll.create": { kind: "action", ref: internal.mdm.enroll.create },
   "mdm.enroll.revoke": { kind: "action", ref: internal.mdm.enroll.revoke },
   "mdm.snapshot.get": { kind: "query", ref: internal.mdm.status.snapshotGet },

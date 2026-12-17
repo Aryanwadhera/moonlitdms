@@ -36,6 +36,47 @@ export function authorizeExt(op: string, cmdType: string | undefined, scopes: re
   if (!scope) return { allowed: false, reason: "This operation is not available through an API key" };
   return scopes.includes(scope) ? { allowed: true } : { allowed: false, reason: `Missing scope ${scope}` };
 }
+/** The only device fields an API key with inventory:write may patch. Never status, identity (serial, IMEIs, MACs), or mdm* / passport* links. */
+export const EXT_DEVICE_PATCH_FIELDS = new Set([
+  "name",
+  "make",
+  "model",
+  "locationId",
+  "assigneeSub",
+  "assigneeName",
+  "assigneeTeam",
+  "purpose",
+  "purposeNote",
+  "notes",
+  "purchaseDate",
+  "vendor",
+  "priceCents",
+  "currency",
+  "orderRef",
+  "warrantyEnd",
+  "warrantyProvider",
+  "warrantyNotes",
+]);
+
+/**
+ * Field limits for devices.create / devices.update through an API key (ext.ts calls this before dispatch).
+ * Returns the args to dispatch: create is forced to status "in_stock". Anything outside the allowlist is FORBIDDEN.
+ */
+export function restrictExtDeviceArgs(op: string, args: Record<string, unknown>): Record<string, unknown> {
+  if (op === "devices.create") {
+    for (const k of Object.keys(args)) if (/^(mdm|passport)/i.test(k) || k === "retiredAt") fail("FORBIDDEN", `${k} cannot be set through an API key`);
+    return { ...args, status: "in_stock" };
+  }
+  if (op === "devices.update") {
+    const patch = args.patch;
+    if (!patch || typeof patch !== "object" || Array.isArray(patch)) return args; // the validator reports the shape
+    for (const k of Object.keys(patch)) {
+      if (!EXT_DEVICE_PATCH_FIELDS.has(k)) fail("FORBIDDEN", `${k} cannot be changed through an API key`);
+    }
+    return args;
+  }
+  return args;
+}
 // specOf indexes a plain object; this guards prototype keys like "constructor".
 const COMMAND_LOOKUP = COMMAND_CATALOG as Record<string, unknown>;
 

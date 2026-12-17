@@ -116,13 +116,6 @@ describe("register", () => {
     const retired = await mkDevice(t, { serial: "SN-RET", status: "retired", retiredAt: 1 });
     expect((await register(t, await mkEnrollment(t, { deviceId: retired }), await newDeviceKey(), { serial: "SN-RET" })).status).toBe(409);
   });
-
-  it("re-enrolling a device revokes its previous key", async () => {
-    const first = await enrolledAgent(t, { serial: "SN-RE" });
-    const second = await register(t, await mkEnrollment(t, { deviceId: first.deviceId }), await newDeviceKey(), { serial: "SN-RE" });
-    expect(second.status).toBe(200);
-    expect((await hb(first)).status).toBe(401);
-  });
 });
 
 describe("device JWT", () => {

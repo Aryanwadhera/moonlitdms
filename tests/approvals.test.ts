@@ -23,7 +23,7 @@ const actions = async () => (await dump(t)).auditLog.map((a: any) => a.action);
 
 async function destructive(actor: any = admin) {
   const d = await mkAgentDevice(t);
-  const r: any = await request(d.deviceId, "reset_unlock_pin", { params: { pinHash: "abc" }, phrase: `RESET_UNLOCK_PIN ${d.assetTag}`, actor });
+  const r: any = await request(d.deviceId, "uninstall_app", { params: { packageName: "com.example.app" }, phrase: `UNINSTALL_APP ${d.assetTag}`, actor });
   return { ...d, commandId: r.commandId };
 }
 
@@ -202,7 +202,7 @@ describe("reject, cancel, list, pending", () => {
     const b = await destructive();
     const pending = await t.query(internal.mdm.commands.approvalsPending, { actor: admin, args: {} });
     expect(pending.items).toHaveLength(2);
-    expect(pending.items[0]).toMatchObject({ type: "reset_unlock_pin", device: { assetTag: a.assetTag }, requestedBySub: admin.sub });
+    expect(pending.items[0]).toMatchObject({ type: "uninstall_app", device: { assetTag: a.assetTag }, requestedBySub: admin.sub });
     expect(pending.items[0].approvalDeadline).toBeTypeOf("number");
 
     await t.mutation(internal.mdm.commands.reject, { actor: other, args: { commandId: a.commandId, reason: "not now" } });

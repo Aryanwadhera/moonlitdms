@@ -5,6 +5,8 @@ import { v } from "convex/values";
 // Agent policies live in their own table (`agentPolicies`), not in `mdmPolicies`: mdmPolicies bodies are AMAPI-shaped
 // and are pushed to Google, while an agent policy is the JSON of AGENT.md section 7 that the device fetches itself.
 
+export const vSupportPin = v.object({ alg: v.string(), iterations: v.number(), salt: v.string(), hash: v.string() });
+
 export const vChannel = v.union(v.literal("stable"), v.literal("test"));
 
 export const agentTables = {
@@ -20,6 +22,12 @@ export const agentTables = {
     revokedAt: v.optional(v.number()),
     policyKey: v.optional(v.string()),
     policyVersionApplied: v.optional(v.number()),
+    // Set when the policy is assigned to this device (agent.policy.assign). Decides "fresh" (policies.ts).
+    policyAssignedAt: v.optional(v.number()),
+    // Per-device support PIN (PBKDF2-SHA256 hash computed by MyMoonlit; never a plaintext PIN). Absent = support exit disabled.
+    supportPin: v.optional(vSupportPin),
+    // Bumped when the PIN changes, so the policy version the agent sees changes and it refetches.
+    pinRev: v.optional(v.number()),
   })
     .index("by_device", ["deviceId"])
     .index("by_thumbprint", ["thumbprint"]),
@@ -30,6 +38,7 @@ export const agentTables = {
     deviceId: v.optional(v.id("devices")),
     purpose: v.string(),
     policyKey: v.string(),
+    supportPin: v.optional(vSupportPin), // initial per-device PIN; copied to the agent on register
     expiresAt: v.number(),
     usedAt: v.optional(v.number()),
     revokedAt: v.optional(v.number()),
@@ -48,7 +57,8 @@ export const agentTables = {
   }).index("by_package", ["packageName"]),
 
   agentAppVersions: defineTable({
-    appId: v.id("agentApps"),
+    // Absent while the package has no agentApps row: the row is created only when a version is activated.
+    appId: v.optional(v.id("agentApps")),
     packageName: v.string(),
     versionCode: v.number(),
     versionName: v.string(),

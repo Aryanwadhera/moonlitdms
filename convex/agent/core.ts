@@ -9,7 +9,8 @@ import { normMac } from "../mdm/util";
 import { DEVICE_PURPOSES } from "../shared";
 import { nextAssetTag, normSerial } from "../devices";
 import { vTelemetry, type Telemetry } from "./telemetry";
-import { activeAgentFor, DEFAULT_AGENT_POLICY_KEY, ensureAgentPolicySeeded, revokeAgentsFor } from "./util";
+import { stripPin } from "./pin";
+import { activeAgentFor, DEFAULT_AGENT_POLICY_KEY, ensureAgentPolicySeeded } from "./util";
 
 const KIOSK_RUNNING_MS = 3 * 60 * 1000;
 const WIPE_SILENT_MS = 5 * 60 * 1000;
@@ -19,16 +20,16 @@ const agentActor = (id: string) => ({ sub: `agent:${id}` });
 
 // ---------- auth lookup ----------
 
-/** Key material for verifying a device JWT. Null when the agent is unknown, revoked, or its asset is retired. */
+/** Key material for verifying a device JWT. Null when the agent is unknown. `revoked`: revoked, released, or its asset is retired. */
 export const getForAuth = internalQuery({
   args: { agentDeviceId: v.string() },
   handler: async (ctx, a) => {
     const id = ctx.db.normalizeId("agentDevices", a.agentDeviceId);
     const ad = id ? await ctx.db.get(id) : null;
-    if (!ad || ad.revokedAt !== undefined) return null;
-    const d = await ctx.db.get(ad.deviceId);
-    if (!d || d.status === "retired" || d.retiredAt !== undefined) return null;
-    return { _id: ad._id, publicKeyJwk: ad.publicKeyJwk };
+    if (!ad) return null;
+    const d = ad.revokedAt === undefined ? await ctx.db.get(ad.deviceId) : null;
+    const revoked = ad.revokedAt !== undefined || !d || d.status === "retired" || d.retiredAt !== undefined;
+    return { _id: ad._id, publicKeyJwk: ad.publicKeyJwk, revoked };
   },
 });
 
@@ -119,6 +120,17 @@ export const register = internalMutation({
       } else boundVia = "autocreate";
     }
 
+    if (device) {
+      // A live agent is never replaced by a token: that needs an approved `reenroll` (docs/AGENT.md section 2).
+      if (await activeAgentFor(ctx, device._id)) {
+        await queueUnmatched(ctx, serialNorm, serial, `${device.assetTag} already has a live agent. Request a reenroll (second admin approves) first`);
+        return deny("CONFLICT", "This asset already has a live agent. Replacing it needs an approved reenroll");
+      }
+      if (device.awaitingReenrollUntil !== undefined && now > device.awaitingReenrollUntil) {
+        return deny("CONFLICT", "The 24-hour re-enrollment window for this asset has closed. Request a reenroll again");
+      }
+    }
+
     if (device && device.mdmProvider && device.mdmProvider !== "agent" && device.mdmDeviceName) {
       await queueUnmatched(ctx, serialNorm, serial, `${device.assetTag} is already managed by ${device.mdmProvider}. Release it there first`);
       return deny("CONFLICT", `This asset is already managed by ${device.mdmProvider}`);
@@ -168,7 +180,6 @@ export const register = internalMutation({
       }
     }
 
-    await revokeAgentsFor(ctx, device._id, now); // a re-enrollment replaces the old key
     await ensureAgentPolicySeeded(ctx);
     const policy = await ctx.db.query("agentPolicies").withIndex("by_key", (q) => q.eq("key", enr.policyKey)).first();
     const agentDeviceId = await ctx.db.insert("agentDevices", {
@@ -180,9 +191,17 @@ export const register = internalMutation({
       registeredAt: now,
       lastSeenAt: now,
       policyKey: enr.policyKey,
+      supportPin: enr.supportPin,
     });
     await ctx.db.patch(enr._id, { usedAt: now, deviceId: device._id });
-    await ctx.db.patch(device._id, { ...fill, mdmProvider: "agent", mdmDeviceName: agentDeviceId, mdmPolicyKey: enr.policyKey, updatedAt: now });
+    await ctx.db.patch(device._id, {
+      ...fill,
+      mdmProvider: "agent",
+      mdmDeviceName: agentDeviceId,
+      mdmPolicyKey: enr.policyKey,
+      awaitingReenrollUntil: undefined,
+      updatedAt: now,
+    });
 
     const prior = await ctx.db.query("mdmSnapshots").withIndex("by_device", (q) => q.eq("deviceId", device!._id)).collect();
     for (const p of prior) await ctx.db.delete(p._id);
@@ -243,9 +262,11 @@ async function deliverable(ctx: QueryCtx, ad: Doc<"agentDevices">) {
 
 async function liveAgent(ctx: QueryCtx, id: Id<"agentDevices">) {
   const ad = await ctx.db.get(id);
-  if (!ad || ad.revokedAt !== undefined) fail("UNAUTHENTICATED", "This device is not managed");
+  if (!ad || ad.revokedAt !== undefined) fail("AGENT_REVOKED", "This device is not managed");
   return ad;
 }
+
+const effectiveVersion = (policyVersion: number, ad: Doc<"agentDevices">) => policyVersion + (ad.pinRev ?? 0);
 
 export const commandsFor = internalQuery({
   args: { agentDeviceId: v.id("agentDevices") },
@@ -259,7 +280,8 @@ export const policyFor = internalQuery({
     const key = ad.policyKey ?? DEFAULT_AGENT_POLICY_KEY;
     const p = await ctx.db.query("agentPolicies").withIndex("by_key", (q) => q.eq("key", key)).first();
     if (!p) fail("NOT_FOUND", "Policy not found");
-    return { version: p.version, policy: p.body };
+    // The version changes whenever the policy or this device's support PIN changes, so the agent refetches.
+    return { version: effectiveVersion(p.version, ad), policy: stripPin(p.body), ...(ad.supportPin ? { supportPin: ad.supportPin } : {}) };
   },
 });
 
@@ -318,7 +340,7 @@ export const heartbeat = internalMutation({
     const t = a.telemetry;
     const now = Date.now();
     const device = await ctx.db.get(ad.deviceId);
-    if (!device) fail("UNAUTHENTICATED", "This device is not managed");
+    if (!device) fail("AGENT_REVOKED", "This device is not managed");
 
     const policyKey = ad.policyKey ?? DEFAULT_AGENT_POLICY_KEY;
     const policy = await ctx.db.query("agentPolicies").withIndex("by_key", (q) => q.eq("key", policyKey)).first();
@@ -336,7 +358,7 @@ export const heartbeat = internalMutation({
     const kioskPkg = t.kiosk?.package ?? (policy?.body as { kiosk?: { package?: string } } | undefined)?.kiosk?.package;
     const appVersions: Record<string, string> = {};
     for (const x of t.apps ?? []) if (x.versionName) appVersions[x.package] = x.versionName;
-    const compliant = applied !== undefined && policy ? applied === policy.version : undefined;
+    const compliant = applied !== undefined && policy ? applied === effectiveVersion(policy.version, ad) : undefined;
     // Location is stored only when the device sent one; otherwise the last known one stays.
     const location = t.location ? { lat: t.location.lat, lng: t.location.lng, accuracyM: t.location.accuracyM, at: Math.min(t.location.at ?? now, now) } : prior?.location;
 
@@ -384,7 +406,7 @@ export const heartbeat = internalMutation({
     };
     if (prior) await ctx.db.replace(prior._id, snap);
     else await ctx.db.insert("mdmSnapshots", snap);
-    return { policyVersion: policy?.version ?? 0, commands: await deliverable(ctx, ad) };
+    return { policyVersion: policy ? effectiveVersion(policy.version, ad) : 0, commands: await deliverable(ctx, ad) };
   },
 });
 
@@ -407,10 +429,16 @@ export const ack = internalMutation({
     if (!c || c.deviceId !== ad.deviceId) fail("NOT_FOUND", "Command not found");
     const now = Date.now();
     await ctx.db.patch(ad._id, { lastSeenAt: now });
-    const cur = c.status;
+    // The response always carries the command's current server status, so the agent can abort on cancelled / expired.
+    // A stored approved / pending command past its delivery deadline is expired, even before the cron persisted it.
+    let cur: Doc<"mdmCommands">["status"] = c.status;
+    if (effectiveStatus(c, now) === "expired" && c.status !== "expired") {
+      await ctx.db.patch(c._id, { status: "expired" });
+      cur = "expired";
+    }
     // Idempotent: a finished command never runs or finishes twice; a stale ack changes nothing.
-    if (cur === "awaiting_approval" || cur === "rejected") fail("CONFLICT", "This command has not been approved");
-    if (cur === "done" || cur === "failed" || cur === "cancelled" || cur === "expired") return { id: c._id as string, status: cur };
+    if (cur === "awaiting_approval") fail("CONFLICT", "This command has not been approved");
+    if (cur === "rejected" || cur === "done" || cur === "failed" || cur === "cancelled" || cur === "expired") return { id: c._id as string, status: cur };
     if (RANK[a.status] < RANK[cur as keyof typeof RANK] || a.status === cur) {
       return { id: c._id as string, status: cur };
     }

@@ -1,6 +1,6 @@
 import { httpAction } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { KEY_RE } from "./apiKeys";
+import { KEY_RE, restrictExtDeviceArgs } from "./apiKeys";
 import { hmacHexWithEnv } from "./lib/crypto";
 import { fail } from "./lib/errors";
 import { errorResponse, jsonResponse } from "./lib/http";
@@ -57,7 +57,7 @@ export const extHttp = httpAction(async (ctx, request) => {
     } else {
       const entry = Object.hasOwn(ops, op) ? ops[op] : undefined;
       if (!entry) return fail("BAD_REQUEST", "Unknown op");
-      const call = { actor, args };
+      const call = { actor, args: restrictExtDeviceArgs(op, args) };
       data =
         entry.kind === "query"
           ? await ctx.runQuery(entry.ref, call)

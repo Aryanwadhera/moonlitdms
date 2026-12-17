@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { internal } from "../_generated/api";
-import type { Id } from "../_generated/dataModel";
-import { internalAction, internalMutation, internalQuery } from "../_generated/server";
+import type { Doc, Id } from "../_generated/dataModel";
+import { internalAction, internalMutation, internalQuery, type QueryCtx } from "../_generated/server";
 import { vActor, type Actor } from "../lib/actor";
 import { audit } from "../lib/audit";
 import { b64decode, toHex } from "../lib/crypto";
@@ -38,6 +38,16 @@ export const list = internalQuery({
   args: { actor: vActor, args: v.object({}) },
   handler: async (ctx) => {
     const apps = await ctx.db.query("agentApps").collect();
+    const vview = (x: Doc<"agentAppVersions">) => ({
+      versionCode: x.versionCode,
+      versionName: x.versionName,
+      sha256: x.sha256,
+      signingCertSha256: x.signingCertSha256,
+      size: x.size,
+      channel: x.channel,
+      status: x.status,
+      createdAt: x.createdAt,
+    });
     const items = [];
     for (const app of apps) {
       const versions = await ctx.db.query("agentAppVersions").withIndex("by_app", (q) => q.eq("appId", app._id)).collect();
@@ -46,21 +56,18 @@ export const list = internalQuery({
         packageName: app.packageName,
         isAgent: app.isAgent,
         signingCertSha256: app.signingCertSha256,
-        versions: versions
-          .sort((a, b) => b.versionCode - a.versionCode)
-          .map((x) => ({
-            versionCode: x.versionCode,
-            versionName: x.versionName,
-            sha256: x.sha256,
-            signingCertSha256: x.signingCertSha256,
-            size: x.size,
-            channel: x.channel,
-            status: x.status,
-            createdAt: x.createdAt,
-          })),
+        versions: versions.sort((a, b) => b.versionCode - a.versionCode).map(vview),
       });
     }
-    return { items };
+    // Versions of packages that have no app row yet (nothing activated): only visible here and in the approvals queue.
+    const byPkg = new Map<string, { packageName: string; isAgent: boolean; versions: ReturnType<typeof vview>[] }>();
+    const pend = await ctx.db.query("agentAppVersions").collect();
+    for (const x of pend.filter((r) => r.appId === undefined).sort((a, b) => b.versionCode - a.versionCode)) {
+      const g = byPkg.get(x.packageName) ?? { packageName: x.packageName, isAgent: x.isAgent, versions: [] };
+      g.versions.push(vview(x));
+      byPkg.set(x.packageName, g);
+    }
+    return { items, pendingPackages: [...byPkg.values()] };
   },
 });
 
@@ -107,6 +114,20 @@ export const createUpload = internalMutation({
   },
 });
 
+type Upload = Pick<Doc<"agentUploads">, "packageName" | "signingCertSha256" | "isAgent">;
+
+/**
+ * What an upload needs. The agentApps row exists only once a version was activated, so "no app" means "nothing active":
+ * the package is new and needs approval, no matter how many versions are already waiting. A cert that differs from the
+ * active versions' cert is refused for normal packages and needs approval for the agent.
+ */
+async function classifyUpload(ctx: QueryCtx, up: Upload) {
+  const app = await ctx.db.query("agentApps").withIndex("by_package", (q) => q.eq("packageName", up.packageName)).first();
+  if (!app) return { app: null, newPackage: true, certChange: false, refuse: false };
+  const certChange = app.signingCertSha256 !== up.signingCertSha256;
+  return { app, newPackage: false, certChange, refuse: certChange && !app.isAgent };
+}
+
 type Pre =
   | { ok: true; needsApproval: boolean; sha256: string }
   | { ok: false; code: "CONFLICT" | "VALIDATION"; message: string };
@@ -121,13 +142,9 @@ export const loadUpload = internalQuery({
     if (Date.now() > up.expiresAt) return fail("CONFLICT", "This upload expired. Start again");
     const used = await ctx.db.query("agentAppVersions").withIndex("by_storage", (q) => q.eq("storageId", a.storageId)).first();
     if (used) return fail("CONFLICT", "That file is already part of the catalog");
-    const app = await ctx.db.query("agentApps").withIndex("by_package", (q) => q.eq("packageName", up.packageName)).first();
-    if (!app) return { ok: true, needsApproval: true, sha256: up.sha256 };
-    if (app.signingCertSha256 !== up.signingCertSha256) {
-      if (!app.isAgent) return { ok: false, code: "CONFLICT", message: "The signing certificate differs from earlier versions of this package" };
-      return { ok: true, needsApproval: true, sha256: up.sha256 };
-    }
-    return { ok: true, needsApproval: false, sha256: up.sha256 };
+    const c = await classifyUpload(ctx, up);
+    if (c.refuse) return { ok: false, code: "CONFLICT", message: "The signing certificate differs from earlier versions of this package" };
+    return { ok: true, needsApproval: c.newPackage || c.certChange, sha256: up.sha256 };
   },
 });
 
@@ -149,26 +166,15 @@ export const commitVersion = internalMutation({
     const up = await ctx.db.get(a.uploadId);
     if (!up || up.usedAt !== undefined) return fail("CONFLICT", "This upload was already finalized");
     const now = Date.now();
-    let app = await ctx.db.query("agentApps").withIndex("by_package", (q) => q.eq("packageName", up.packageName)).first();
-    const newPackage = !app;
-    const certChange = !!app && app.signingCertSha256 !== up.signingCertSha256;
-    if (certChange && !app!.isAgent) return fail("CONFLICT", "The signing certificate differs from earlier versions of this package");
+    const { app, newPackage, certChange, refuse } = await classifyUpload(ctx, up);
+    if (refuse) return fail("CONFLICT", "The signing certificate differs from earlier versions of this package");
     const needsApproval = newPackage || certChange;
     if (needsApproval) requirePortal(a.actor);
-    if (!app) {
-      const appId = await ctx.db.insert("agentApps", {
-        packageName: up.packageName,
-        isAgent: up.isAgent,
-        signingCertSha256: up.signingCertSha256,
-        createdAt: now,
-        createdBySub: a.actor.sub,
-      });
-      app = (await ctx.db.get(appId))!;
-    }
-    const dup = await ctx.db.query("agentAppVersions").withIndex("by_app", (q) => q.eq("appId", app!._id).eq("versionCode", up.versionCode)).first();
+    const dup = await ctx.db.query("agentAppVersions").withIndex("by_package", (q) => q.eq("packageName", up.packageName).eq("versionCode", up.versionCode)).first();
     if (dup) return fail("CONFLICT", "That version code already exists for this package");
+    // No agentApps row is created here: only an approved activation creates one.
     const versionId = await ctx.db.insert("agentAppVersions", {
-      appId: app._id,
+      appId: app?._id,
       packageName: up.packageName,
       versionCode: up.versionCode,
       versionName: up.versionName,
@@ -186,18 +192,18 @@ export const commitVersion = internalMutation({
     await audit(ctx, {
       actor: a.actor,
       action: "agent.catalog.finalize",
-      targetType: "agentApp",
-      targetId: app._id,
+      targetType: "agentAppVersion",
+      targetId: versionId,
       meta: { packageName: up.packageName, versionCode: up.versionCode, isAgent: up.isAgent, newPackage, certChange, needsApproval },
     });
-    if (!needsApproval) return { versionId, appId: app._id, status: "active" as const };
+    if (!needsApproval) return { versionId, appId: app?._id, status: "active" as const };
     const approvalDeadline = now + APPROVAL_WINDOW_MS;
     const commandId = await ctx.db.insert("mdmCommands", {
       type: "catalog_publish",
       tier: "destructive",
       targetKey: up.packageName,
       reason: newPackage ? `New package ${up.packageName}` : `Signing certificate change for ${up.packageName}`,
-      params: { versionId, appId: app._id, packageName: up.packageName, versionCode: up.versionCode, newPackage, certChange },
+      params: { versionId, packageName: up.packageName, versionCode: up.versionCode, newPackage, certChange },
       requestedBySub: a.actor.sub,
       requestedByName: a.actor.name,
       requestedByRole: a.actor.role,
@@ -213,14 +219,14 @@ export const commitVersion = internalMutation({
       targetId: commandId,
       meta: { type: "catalog_publish", tier: "destructive", packageName: up.packageName, newPackage, certChange },
     });
-    return { versionId, appId: app._id, status: "pending_approval" as const, commandId, approvalDeadline };
+    return { versionId, appId: app?._id, status: "pending_approval" as const, commandId, approvalDeadline };
   },
 });
 
 // Re-hashes the stored blob (streaming, so a 100 MB APK never sits in memory) and only then adds it to the catalog.
 export const finalize = internalAction({
   args: { actor: vActor, args: v.object({ uploadId: v.id("agentUploads"), storageId: v.id("_storage") }) },
-  handler: async (ctx, { actor, args }): Promise<{ versionId: Id<"agentAppVersions">; appId: Id<"agentApps">; status: "active" | "pending_approval"; commandId?: Id<"mdmCommands">; approvalDeadline?: number }> => {
+  handler: async (ctx, { actor, args }): Promise<{ versionId: Id<"agentAppVersions">; appId?: Id<"agentApps">; status: "active" | "pending_approval"; commandId?: Id<"mdmCommands">; approvalDeadline?: number }> => {
     const discard = (reason: string) => ctx.runMutation(internal.agent.catalog.discardUpload, { actor, uploadId: args.uploadId, storageId: args.storageId, reason });
     const pre: Pre = await ctx.runQuery(internal.agent.catalog.loadUpload, args);
     if (!pre.ok) {
@@ -252,14 +258,22 @@ export const finalize = internalAction({
 });
 
 // Releasing a version of a catalog app is standard (no second person). A version waiting for approval cannot be released.
+// A version is addressed by appId (apps with an active version) or by packageName (also covers versions of a new package).
 export const setRelease = internalMutation({
-  args: { actor: vActor, args: v.object({ appId: v.id("agentApps"), versionCode: v.number(), channel: vChannel }) },
+  args: {
+    actor: vActor,
+    args: v.object({ appId: v.optional(v.id("agentApps")), packageName: v.optional(v.string()), versionCode: v.number(), channel: vChannel }),
+  },
   handler: async (ctx, { actor, args }) => {
-    const ver = await ctx.db.query("agentAppVersions").withIndex("by_app", (q) => q.eq("appId", args.appId).eq("versionCode", args.versionCode)).first();
+    if (!args.appId && !args.packageName) fail("VALIDATION", "appId or packageName is required");
+    const app = args.appId ? await ctx.db.get(args.appId) : null;
+    if (args.appId && !app) fail("NOT_FOUND", "App not found");
+    const packageName = app?.packageName ?? args.packageName!;
+    const ver = await ctx.db.query("agentAppVersions").withIndex("by_package", (q) => q.eq("packageName", packageName).eq("versionCode", args.versionCode)).first();
     if (!ver) fail("NOT_FOUND", "Version not found");
-    if (ver.status !== "active") fail("CONFLICT", "This version is waiting for approval");
+    if (ver.status !== "active" || !ver.appId) fail("CONFLICT", "This version is waiting for approval");
     if (args.channel === "stable") {
-      const all = await ctx.db.query("agentAppVersions").withIndex("by_app", (q) => q.eq("appId", args.appId)).collect();
+      const all = await ctx.db.query("agentAppVersions").withIndex("by_app", (q) => q.eq("appId", ver.appId)).collect();
       for (const o of all) if (o._id !== ver._id && o.channel === "stable") await ctx.db.patch(o._id, { channel: "test" });
     }
     await ctx.db.patch(ver._id, { channel: args.channel });
@@ -267,7 +281,7 @@ export const setRelease = internalMutation({
       actor,
       action: "agent.catalog.setRelease",
       targetType: "agentApp",
-      targetId: args.appId,
+      targetId: ver.appId,
       meta: { packageName: ver.packageName, versionCode: ver.versionCode, channel: args.channel },
     });
     return { ok: true };

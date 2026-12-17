@@ -26,7 +26,7 @@ export async function verifyAgent(ctx: ActionCtx, request: Request, rawBody: str
   }
   if (typeof iss !== "string") return unauthenticated();
   const row = await ctx.runQuery(internal.agent.core.getForAuth, { agentDeviceId: iss });
-  if (!row) return unauthenticated(); // unknown, revoked, released or retired
+  if (!row) return unauthenticated(); // unknown agent id
 
   let payload;
   try {
@@ -49,6 +49,9 @@ export async function verifyAgent(ctx: ActionCtx, request: Request, rawBody: str
   // bh: SHA-256 of the raw body. A GET has no body, so its hash is that of the empty string (an empty bh is accepted too).
   const digest = b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(rawBody))));
   if (!(bh === digest || (rawBody === "" && bh === ""))) return unauthenticated();
+
+  // Only the holder of the device key (a valid signature over this very body) learns that the agent is revoked.
+  if (row.revoked) return fail("AGENT_REVOKED", "This device is not managed");
 
   try {
     await ctx.runMutation(internal.security.consumeNonce, { jti: `agent:${row._id}:${jti}`, expiresAt: (exp + AGENT_CLOCK_TOLERANCE_SEC) * 1000 });

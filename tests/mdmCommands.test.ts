@@ -68,8 +68,8 @@ describe("tiers on a provider device (fake)", () => {
   it("destructive: nothing is sent before approval, and approval triggers the provider", async () => {
     const id = await bound();
     const tag = await tagOf(id);
-    await expect(request(id, "clear_app_data", { packageNames: ["a.b"] }, admin, tag)).rejects.toThrow(/CLEAR_APP_DATA/);
-    const r: any = await request(id, "clear_app_data", { packageNames: ["a.b"] }, admin, `CLEAR_APP_DATA ${tag}`);
+    await expect(request(id, "clear_app_data", { packageName: "a.b" }, admin, tag)).rejects.toThrow(/CLEAR_APP_DATA/);
+    const r: any = await request(id, "clear_app_data", { packageName: "a.b" }, admin, `CLEAR_APP_DATA ${tag}`);
     expect(r).toMatchObject({ status: "awaiting_approval" });
     expect(Math.abs(r.approvalDeadline - Date.now() - 60 * 60 * 1000)).toBeLessThan(50);
     await settle();
@@ -91,7 +91,7 @@ describe("tiers on a provider device (fake)", () => {
   it("cancel stops a pending approval and a cancelled one cannot be approved", async () => {
     const id = await bound();
     const tag = await tagOf(id);
-    const r: any = await request(id, "clear_app_data", { packageNames: ["a.b"] }, admin, `CLEAR_APP_DATA ${tag}`);
+    const r: any = await request(id, "clear_app_data", { packageName: "a.b" }, admin, `CLEAR_APP_DATA ${tag}`);
     await t.mutation(internal.mdm.commands.cancel, { actor: admin, args: { commandId: r.commandId } });
     await expect(approve(r.commandId, tag)).rejects.toThrow(/cancelled/);
     expect((await dump(t)).auditLog.map((a: any) => a.action)).toContain("mdm.command.cancel");
@@ -102,7 +102,7 @@ describe("tiers on a provider device (fake)", () => {
     const tag = await tagOf(id);
     await expect(request(id, "policy_change", undefined, admin, tag)).rejects.toThrow(/agent.policy/);
     await expect(request(id, "ring")).rejects.toThrow(/not supported by the fake provider/);
-    await expect(request(id, "clear_app_data", {}, admin, `CLEAR_APP_DATA ${tag}`)).rejects.toThrow(/packageNames/);
+    await expect(request(id, "clear_app_data", {}, admin, `CLEAR_APP_DATA ${tag}`)).rejects.toThrow(/packageName/);
     await expect(request(id, "wipe", {}, admin, `WIPE ${tag}`)).rejects.toThrow(/afterStatus/);
     await expect(t.mutation(internal.mdm.commands.request, { actor: admin, args: { deviceId: id, type: "lock", reason: "  ", phrase: tag } })).rejects.toThrow(/reason/);
     const unenrolled = await mkDevice(t);

@@ -59,6 +59,8 @@ export default defineSchema({
     mdmProvider: v.optional(v.string()), // "agent" | "amapi" | "fake"
     mdmDeviceName: v.optional(v.string()),
     mdmPolicyKey: v.optional(v.string()),
+    // Set by an approved `reenroll` command: until then (24 h) a valid enroll token may bind a new agent.
+    awaitingReenrollUntil: v.optional(v.number()),
 
     // Passport link (manual in Phase 1). Passport code is not changed.
     passportStoreDeviceId: v.optional(v.string()),

@@ -14,6 +14,7 @@ import {
   APPROVAL_WINDOW_MS,
   BREAK_GLASS_HOLD_MS,
   DELIVERY_TTL_MS,
+  REENROLL_WINDOW_MS,
   SAFE_DELIVERY_TTL_MS,
   WIPE_RECENT_MS,
   requestPhrase,
@@ -72,6 +73,13 @@ async function resolveProvider(ctx: QueryCtx | MutationCtx, device: Doc<"devices
   return providerName();
 }
 
+/** reenroll replaces a live agent, or reopens the window of a device whose agent was already revoked by an earlier reenroll. */
+async function resolveReenroll(ctx: QueryCtx | MutationCtx, device: Doc<"devices">): Promise<ProviderId> {
+  const live = device.mdmProvider === "agent" && (await activeAgentFor(ctx, device._id));
+  if (!live && !(device.mdmProvider === "agent" && device.awaitingReenrollUntil !== undefined)) fail("CONFLICT", "This device is not enrolled with Moonlit Agent");
+  return "agent";
+}
+
 async function resolveAppParams(ctx: QueryCtx | MutationCtx, p: StoredParams): Promise<StoredParams> {
   const appId = ctx.db.normalizeId("agentApps", p.appId as string);
   const app = appId ? await ctx.db.get(appId) : null;
@@ -123,7 +131,8 @@ export const request = internalMutation({
     const device = await ctx.db.get(args.deviceId);
     if (!device) fail("NOT_FOUND", "Device not found");
     if (device.status === "retired" || device.retiredAt !== undefined) fail("CONFLICT", "A retired device cannot be commanded");
-    const provider = await resolveProvider(ctx, device);
+    const provider = type === "reenroll" ? await resolveReenroll(ctx, device) : await resolveProvider(ctx, device);
+    if (type === "reset_unlock_pin" && !(await activeAgentFor(ctx, device._id))) fail("CONFLICT", "This device has no live agent");
     if (!spec.providers.includes(provider)) fail("VALIDATION", `${type} is not supported by the ${provider} provider`);
     const reason = args.reason.trim();
     if (!reason || reason.length > STR) fail("VALIDATION", `A reason (up to ${STR} characters) is required`);
@@ -171,7 +180,7 @@ export const request = internalMutation({
       targetType: "mdmCommand",
       targetId: commandId,
       deviceId: device._id,
-      meta: { type, tier: spec.tier, provider, reason, via: actor.via ?? null, paramKeys: Object.keys(params ?? {}) },
+      meta: { type, tier: spec.tier, provider, reason, via: actor.via ?? null, paramKeys: Object.keys(params ?? {}) }, // names only: never a PIN hash
     });
     if (!destructive && provider !== "agent") await scheduleExecute(ctx, commandId);
     return destructive
@@ -217,7 +226,10 @@ export const approve = internalMutation({
       if (c.type === "wipe") await wipeGuard(ctx, device, c.params as StoredParams | undefined);
     }
 
-    const isInline = c.type === "catalog_publish" || (c.type === "policy_change" && !c.deviceId);
+    const mdmPolicy = c.type === "policy_change" && !c.deviceId && (c.params as { mdm?: boolean } | undefined)?.mdm === true;
+    const isInline = c.type === "catalog_publish" || (c.type === "policy_change" && !c.deviceId && !mdmPolicy);
+    const serverSide = !!device && (c.type === "reenroll" || c.type === "reset_unlock_pin");
+    if (c.type === "reset_unlock_pin" && device && !(await activeAgentFor(ctx, device._id))) fail("CONFLICT", "This device has no live agent");
     await ctx.db.patch(c._id, {
       status: "approved",
       approvedBySub: actor.sub,
@@ -246,11 +258,44 @@ export const approve = internalMutation({
       await ctx.db.patch(c._id, { status: "done", doneAt: now });
       return { commandId: c._id, status: "done" as const };
     }
+    if (mdmPolicy) {
+      // The provider patch is a network call: an action does it after approval and then finishes the command.
+      await ctx.scheduler.runAfter(0, internal.mdm.policies.applyApproved, { commandId: c._id });
+      return { commandId: c._id, status: "approved" as const };
+    }
+    if (serverSide && device) {
+      await executeServerSide(ctx, c, device, now);
+      return { commandId: c._id, status: "done" as const };
+    }
     if (c.type === "policy_change") await applyPolicyAssign(ctx, c);
     if (device && device.mdmProvider !== "agent") await scheduleExecute(ctx, c._id);
     return { commandId: c._id, status: "approved" as const };
   },
 });
+
+// reenroll and reset_unlock_pin run here, on approval. The agent never receives them.
+async function executeServerSide(ctx: MutationCtx, c: Cmd, device: Doc<"devices">, now: number) {
+  if (c.type === "reenroll") {
+    const revoked = await revokeAgentsFor(ctx, device._id, now); // the old agent now gets AGENT_REVOKED
+    await ctx.db.patch(device._id, { awaitingReenrollUntil: now + REENROLL_WINDOW_MS, updatedAt: now });
+    await ctx.db.patch(c._id, { status: "done", doneAt: now });
+    await audit(ctx, {
+      actor: "system",
+      action: "agent.reenroll",
+      targetType: "device",
+      targetId: device._id,
+      deviceId: device._id,
+      meta: { commandId: c._id, revokedAgents: revoked, windowHours: REENROLL_WINDOW_MS / 3_600_000 },
+    });
+    return;
+  }
+  const ad = await activeAgentFor(ctx, device._id);
+  const pin = ((c.params ?? {}) as { pin?: { alg: string; iterations: number; salt: string; hash: string } }).pin;
+  if (!ad || !pin) fail("CONFLICT", "This device has no live agent");
+  await ctx.db.patch(ad._id, { supportPin: pin, pinRev: (ad.pinRev ?? 0) + 1 }); // the agent sees a new policy version and refetches
+  await ctx.db.patch(c._id, { status: "done", doneAt: now, params: { pinSet: true } }); // the hash is not kept on the command
+  await audit(ctx, { actor: "system", action: "agent.pin.reset", targetType: "device", targetId: device._id, deviceId: device._id, meta: { commandId: c._id } });
+}
 
 export const reject = internalMutation({
   args: { actor: vActor, args: v.object({ commandId: v.id("mdmCommands"), reason: v.string() }) },
@@ -300,7 +345,7 @@ function view(c: Cmd, now: number) {
     tier: c.tier,
     reason: c.reason,
     // A policy body can be large: the list shows the policy key and the changed keys only.
-    params: c.type === "policy_change" ? omitBody(c.params) : c.params,
+    params: c.type === "policy_change" ? omitBody(c.params) : c.type === "reset_unlock_pin" ? { pinSet: true } : c.params,
     status: effectiveStatus(c, now),
     via: c.via,
     requestedBySub: c.requestedBySub,

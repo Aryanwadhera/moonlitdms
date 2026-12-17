@@ -1,5 +1,6 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
+import { assertKioskFallbackUrl } from "./pin";
 
 type Ctx = QueryCtx | MutationCtx;
 
@@ -53,10 +54,12 @@ export function buildAgentPolicy(): Record<string, unknown> {
 export async function ensureAgentPolicySeeded(ctx: MutationCtx): Promise<void> {
   const existing = await ctx.db.query("agentPolicies").withIndex("by_key", (q) => q.eq("key", DEFAULT_AGENT_POLICY_KEY)).first();
   if (existing) return;
+  const body = buildAgentPolicy();
+  assertKioskFallbackUrl((body.kiosk as { fallbackUrl?: string }).fallbackUrl);
   await ctx.db.insert("agentPolicies", {
     key: DEFAULT_AGENT_POLICY_KEY,
     displayName: "Passport kiosk (Moonlit Agent)",
-    body: buildAgentPolicy(),
+    body,
     version: 1,
     updatedBySub: "system",
     updatedAt: Date.now(),

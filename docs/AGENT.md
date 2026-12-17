@@ -23,9 +23,9 @@ Roles come from MyMoonlit (`STAFF_ROLES`): `staff_owner` (master), `staff_admin`
 | Tier | Commands | Who | Where | Extra step |
 |---|---|---|---|---|
 | `safe` | `sync_now`, `refresh_telemetry`, `ring`, `show_message`, `locate` | admin or owner | portal, or an API key with scope `commands:safe` | none |
-| `standard` | `reboot`, `restart_kiosk_app`, `install_app` / `update_app` (**catalog apps only**) | admin or owner | portal, or an API key with scope `commands:standard` | portal: typed asset tag |
+| `standard` | `reboot`, `restart_kiosk_app`, `install_app` / `update_app` (**catalog apps only**), `agent.enroll.create` (**portal only**; for a specific asset the admin types the asset tag), `agent.policy.assign` while the device is fresh (section 7) | admin or owner | portal, or an API key with scope `commands:standard` (commands only) | portal: typed asset tag |
 | `protective` | `lock`, `start_lost_mode`, `stop_lost_mode` | admin or owner | **portal only** | typed asset tag and a reason. There is no second person, because these are emergency actions and reversible. |
-| `destructive` | `wipe`, `release` (remove device owner / unenroll), `clear_app_data`, `uninstall_app`, `policy_change` (also covers exiting the kiosk, changing the kiosk app, and loosening restrictions), `reset_unlock_pin` | requested by an admin or owner | **portal only** | **approval by a different admin or owner** within 60 minutes. The requester types `WIPE <assetTag>` or `<COMMAND> <assetTag>`, and the approver types the asset tag. |
+| `destructive` | `wipe`, `release` (remove device owner / unenroll), `clear_app_data`, `uninstall_app`, `policy_change` (also covers exiting the kiosk, changing the kiosk app, loosening restrictions, and `mdm.policies.update` for the AMAPI policy), `reset_unlock_pin`, **`reenroll`** | requested by an admin or owner | **portal only** | **approval by a different admin or owner** within 60 minutes. The requester types `WIPE <assetTag>` or `<COMMAND> <assetTag>`, and the approver types the asset tag. |
 
 **Owner self-approval (break-glass).** An owner's destructive request may be self-approved only when MyMoonlit attests that no other active admin exists (`soleAdmin: true` in the signed request). Even then:
 - there is a **15-minute hold** after the request;
@@ -39,6 +39,8 @@ This keeps things working while the founder is the only admin, and disappears au
 - The API-key route (section 6) rejects `protective` and `destructive` ops outright.
 - Approval checks `approver.sub != requester.sub` (except for break-glass) and requires the approver's role to be `staff_owner` or `staff_admin`.
 - Each command executes only from the `approved` state. The wipe guard from `docs/MDM.md` still applies.
+- **Replacing a live agent (`reenroll`).** `register` refuses (CONFLICT) to bind any device that already has a non-revoked agent, whatever its `lastSeenAt` and however long ago it registered, whether the token names the asset or the serial matches. The only way to replace it is the destructive, server-side command `reenroll` (phrase `REENROLL <assetTag>`, a second admin approves). On approval the server revokes the current agent (its next call gets `AGENT_REVOKED`), marks the device `awaitingReenroll` for **24 hours**, and ends the command `done`. The agent never receives `reenroll`. During the window a register with a valid token may bind; outside it, register is CONFLICT (request another `reenroll`).
+- **Server-side commands.** `reenroll` and `reset_unlock_pin` are completed by moonlitdms when they are approved. They are never delivered to the agent.
 
 ## 3. Provisioning (how a tablet gets the agent)
 
@@ -58,7 +60,7 @@ This keeps things working while the founder is the only admin, and disappears au
 
 **Risk:** Google Play Protect may warn about or block a sideloaded DPC (Headwind MDM reports blocks of custom builds since 2026). This is unverified for our app. Test it first on one spare tablet. Mitigation: register the app in a Google Play Console (a one-time $25 developer account) for Play Protect verification. That is a founder decision.
 
-**Enroll tokens** are created by `agent.enroll.create` in the portal (admin). They are 32 random bytes, valid for **1 hour** and **one use**. Only their SHA-256 is stored, and the QR is shown once.
+**Enroll tokens** are created by `agent.enroll.create` in the portal (admin). They are 32 random bytes, valid for **1 hour** and **one use**. Only their SHA-256 is stored, and the QR is shown once. `agent.enroll.create` is `standard` tier and portal only: with a `deviceId` the admin types the asset tag, and an optional `supportPin` (section 7) sets the device's initial support PIN. A token never replaces a live agent (section 2, `reenroll`).
 
 ## 4. Device identity and request signing
 
@@ -69,7 +71,7 @@ This keeps things working while the founder is the only admin, and disappears au
     "hardware": { "serial": "...", "imei": "...", "imei2": "...", "wifiMac": "...", "brand": "...", "manufacturer": "...", "model": "...",
                   "androidVersion": "14", "sdk": 34, "securityPatch": "2026-11-01" } }
   ```
-  It returns `{ agentDeviceId, deviceId, assetTag, pollSeconds, heartbeatSeconds }`.
+  It returns `{ agentDeviceId, deviceId, assetTag, pollSeconds, heartbeatSeconds }`, or CONFLICT when the device already has a live agent (section 2).
 - **Binding rules** (the same spirit as MDM binding):
   - When the token was created for an asset, the device binds to that asset. A hardware serial that differs from the asset's serial is recorded as `identityMismatch`, never overwritten.
   - When the token has no asset, the device is matched by `serialNorm`.
@@ -81,7 +83,9 @@ This keeps things working while the founder is the only admin, and disappears au
   - `iat`, and `exp`, where `exp - iat` is at most 60 seconds
   - `jti` (single use, stored in `requestNonces`)
   - `bh` = base64url SHA-256 of the raw body (the empty string for GET)
-- The server verifies with the stored public key. A **revoked or released** agent gets 401, and the app then shows "This device is not managed" and stops.
+- The server verifies with the stored public key.
+  - A **revoked, released or retired** agent gets 401 `{ "ok": false, "error": { "code": "AGENT_REVOKED", "message": "..." }, "serverTime": ... }`, and the app then shows "This device is not managed" and stops. Only a request with a valid signature over its body learns this.
+  - **Every other** authentication failure (unknown id, bad signature, wrong audience, replayed `jti`, stale token, body-hash mismatch) is 401 `UNAUTHENTICATED`. The agent must **not** treat it as revoked (a clock problem looks like this).
 - **Clock skew:** 120 seconds of leeway (tablets drift). The server returns `serverTime` in every response, and the agent corrects its offset.
 
 ## 5. Agent endpoints (HTTP routes, all `no-store`, all JSON, no CORS)
@@ -94,7 +98,9 @@ This keeps things working while the founder is the only admin, and disappears au
 - **`POST /agent/v1/commands/ack`**:
   - body: `{ id, status: "received" | "running" | "done" | "failed", result?, error? }`
   - Idempotent: a `done` command never runs twice, and the agent stores the ids it has executed.
-- **`GET /agent/v1/policy`** returns `{ version, policy }`, where `policy` is described in section 7.
+  - **The response always carries the command's current server `status`:** `{ id, status, serverTime }`. The agent must abort (not start, or stop) when `status` is `cancelled` or `expired`; `done` / `failed` mean the server already settled it. A stored `approved` / `pending` command that is past its delivery deadline reads as `expired` at once, before the cron persists it. A stale ack changes nothing and just returns the status. An ack for a command that is `awaiting_approval` is CONFLICT.
+- **`GET /agent/v1/policy`** returns `{ version, policy, supportPin?, serverTime }`, where `policy` is described in section 7 and `supportPin` is this device's PIN (omitted when none is set, which disables the support exit).
+  - `version` is the policy version plus a per-device counter that moves when the device's support PIN is reset, so it changes whenever the policy **or** the PIN changes. The heartbeat's `policyVersion` is the same number; the agent refetches whenever it differs from what it applied.
 - **`GET /agent/v1/apps/{appId}/{versionCode}`** returns `{ url, sha256, versionCode, packageName, signingCertSha256 }`.
   - The agent downloads the APK and **verifies the SHA-256 and the signing cert** before a silent install with PackageInstaller. It refuses any package not in the catalog.
 - **Telemetry** (all optional; the agent sends what it can):
@@ -117,6 +123,7 @@ This keeps things working while the founder is the only admin, and disappears au
 - A key looks like `mdk_<prefix>_<secret>`. The secret is shown **once**. Only `prefix` and an HMAC of the secret are stored (key: `DMS_APIKEY_HMAC_KEY`).
 - **Route:** `POST /api/v1/ext` with header `Authorization: Bearer mdk_…` and body `{ op, args }`.
   - Allowed ops: `devices.list`, `devices.get`, `reports.*`, `mdm.snapshot.get`, `agent.command.issue` (safe and standard tiers only, by scope), and `devices.create` / `devices.update` (`inventory:write`).
+  - **`inventory:write` is field-limited.** `devices.update` may patch only `name`, `make`, `model`, `locationId`, `assigneeSub`, `assigneeName`, `assigneeTeam`, `purpose`, `purposeNote`, `notes` and the purchase and warranty fields (`purchaseDate`, `vendor`, `priceCents`, `currency`, `orderRef`, `warrantyEnd`, `warrantyProvider`, `warrantyNotes`). `status`, `serial`, `imei`, `imei2`, `wifiMac`, `ethernetMac`, `type`, `osName` and any `mdm*` or `passport*` field give `FORBIDDEN` (the whole call is refused). `devices.create` always sets `status: "in_stock"`.
   - Insurance reveals, ICCID reveals, files, approvals, and protective or destructive commands are **never** available through a key.
 - The key's `lastUsedAt` is recorded, along with a rate limit of 120 requests per minute per key. Every call is audited with actor `apikey:<prefix>`.
 
@@ -130,15 +137,18 @@ This keeps things working while the founder is the only admin, and disappears au
                    "no_install_unknown_sources", "no_config_date_time"],
   "keyguardDisabled": true, "statusBarDisabled": true, "stayOnWhilePluggedIn": true,
   "systemUpdate": { "type": "windowed", "startMinutes": 120, "endMinutes": 300 },
-  "reportLocation": false, "heartbeatSeconds": 60, "pollSeconds": 15,
-  "adminUnlockPinHash": "<argon2/sha256 of a support PIN set via policy_change>"
+  "reportLocation": false, "heartbeatSeconds": 60, "pollSeconds": 15
 }
 ```
+
+The policy body carries **no PIN** (`adminUnlockPinHash` is gone: it is refused on propose and stripped on read). `kiosk.fallbackUrl` must be `https` with a host in the env allowlist `AGENT_KIOSK_URL_HOSTS` (comma-separated, default `app.passportos.co`); it is validated on `agent.policy.propose` and for the seeded default.
+
+**Support PIN (per device).** `supportPin = { "alg": "pbkdf2-sha256", "iterations": 210000, "salt": "<b64url, 16 bytes>", "hash": "<b64url, 32 bytes>" }`, PBKDF2-HMAC-SHA256 over the PIN, computed by MyMoonlit (a plaintext PIN never reaches moonlitdms or the logs). It is returned by `GET /agent/v1/policy` next to the policy, set first by `agent.enroll.create` (`supportPin`) and changed by the destructive `reset_unlock_pin` command (section 8). No `supportPin` means the support exit is disabled.
 
 - **Applying it.** The agent uses DevicePolicyManager to set the lock-task packages, start lock task, and apply each user restriction. It also sets the keyguard and status bar, the system update policy, the HOME activity as a persistent preferred activity, and grants the kiosk app's runtime permissions.
 - **The kiosk.** The agent's own HOME activity launches the kiosk app and relaunches it if it exits. If the kiosk app isn't installed, it shows `fallbackUrl` in a full-screen WebView.
 - **Support exit from the kiosk.** On the device, tap the corner 7 times and enter the support PIN. This opens the agent's support screen (status, Wi-Fi settings, re-sync) for 5 minutes, then the kiosk resumes. **It cannot unenroll, factory reset or disable the kiosk.**
-- Policy changes are `destructive` (two-person rule). Assigning an *existing, unchanged* policy to a newly enrolled device is not.
+- Policy changes are `destructive` (two-person rule). Assigning an *existing, unchanged* policy to a newly enrolled device is not, but only while the device is **fresh**, which the server decides itself: no policy was ever assigned to that device **and** its agent registered less than 30 minutes ago. Anything else (including whatever the device reports as `policyVersionApplied`) makes `agent.policy.assign` destructive.
 
 ## 8. Commands, as executed by the agent
 
@@ -153,9 +163,10 @@ This keeps things working while the founder is the only admin, and disappears au
 | `install_app` / `update_app` | catalog download, then verify, then a silent PackageInstaller session |
 | `lock` | `lockNow()` |
 | `start_lost_mode` / `stop_lost_mode` | the agent's own full-screen lock-task lost screen with `params.message` / `params.phone`. Location is reported every 5 minutes while lost. |
-| `clear_app_data` | `clearApplicationUserData(package)` |
-| `uninstall_app` | PackageInstaller uninstall (not the agent itself) |
-| `reset_unlock_pin` | set a new support PIN (the hash is pushed by the policy) |
+| `clear_app_data` | `clearApplicationUserData(params.packageName)` (`params: { packageName: string }`) |
+| `uninstall_app` | PackageInstaller uninstall of `params.packageName` (`{ packageName: string }`; not the agent itself) |
+| `reset_unlock_pin` | **server-side only, never delivered.** Params `{ pin: { alg, iterations, salt, hash } }` from MyMoonlit. On approval the server sets the device's `supportPin` and bumps its policy version, so the agent refetches `/policy` and gets the new `supportPin` |
+| `reenroll` | **server-side only, never delivered.** On approval the current agent is revoked (`AGENT_REVOKED`) and the device accepts a new registration for 24 hours (section 2) |
 | `policy_change` | fetch the policy and apply it |
 | `wipe` | `wipeData(WIPE_RESET_PROTECTION_DATA off by default; params.wipeExternal)`. Ack `running` **before** wiping; the server marks it `done` when the agent goes silent and the wipe guard rules allow. |
 | `release` | clear restrictions, stop lock task, `clearDeviceOwnerApp`, ack `done`, then uninstall itself |

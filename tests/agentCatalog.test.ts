@@ -43,6 +43,8 @@ async function upload(o: Up = {}) {
 const exists = (storageId: any) => t.run(async (ctx) => (await ctx.storage.get(storageId)) !== null);
 const approvePublish = async (commandId: any, pkg: string) => t.mutation(internal.mdm.commands.approve, { actor: other, args: { commandId, phrase: pkg } });
 
+const apps = () => t.run((ctx) => ctx.db.query("agentApps").collect()) as Promise<any[]>;
+
 describe("streaming sha-256", () => {
   it("matches WebCrypto for known vectors and odd chunk sizes", async () => {
     expect(new Sha256().digestHex()).toBe("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
@@ -136,9 +138,70 @@ describe("catalog finalize", () => {
     expect(await exists(x.storageId)).toBe(false);
 
     const y: any = await (await upload({ vc: 1 })).fin();
-    await expect(t.mutation(internal.agent.catalog.setRelease, { actor: admin, args: { appId: y.appId, versionCode: 1, channel: "stable" } })).rejects.toThrow(/waiting for approval/);
+    expect(y.appId).toBeUndefined(); // no app row until an approval activates a version
+    await expect(t.mutation(internal.agent.catalog.setRelease, { actor: admin, args: { packageName: "co.passportos.counter", versionCode: 1, channel: "stable" } })).rejects.toThrow(/waiting for approval/);
     await approvePublish(y.commandId, "co.passportos.counter");
     await expect(upload({ vc: 1 })).rejects.toThrow(/already exists/);
+  });
+
+  it("no app row exists before approval, and a second upload of a new package is pending too (no approval bypass)", async () => {
+    const v1: any = await (await upload({ vc: 1 })).fin();
+    expect(v1.status).toBe("pending_approval");
+    expect(await apps()).toHaveLength(0);
+    const v2: any = await (await upload({ vc: 2 })).fin();
+    expect(v2.status).toBe("pending_approval"); // nothing is active, so this is still a new package
+    expect(v2.commandId).not.toBe(v1.commandId);
+    expect(await apps()).toHaveLength(0);
+    const list: any = await t.query(internal.agent.catalog.list, { actor: admin, args: {} });
+    expect(list.items).toEqual([]);
+    expect(list.pendingPackages[0].versions.map((x: any) => [x.versionCode, x.status])).toEqual([[2, "pending_approval"], [1, "pending_approval"]]);
+
+    // neither pending version can be released or installed
+    for (const vc of [1, 2]) {
+      await expect(t.mutation(internal.agent.catalog.setRelease, { actor: admin, args: { packageName: "co.passportos.counter", versionCode: vc, channel: "stable" } })).rejects.toThrow(/waiting for approval/);
+    }
+    const a = await enrolledAgent(t);
+    await expect(
+      t.mutation(internal.mdm.commands.request, { actor: admin, args: { deviceId: a.deviceId, type: "install_app", reason: "x", params: { appId: "nope" }, phrase: a.assetTag } }),
+    ).rejects.toThrow();
+
+    // approving v1 creates the app; v2 stays pending until it is approved as well
+    await approvePublish(v1.commandId, "co.passportos.counter");
+    expect(await apps()).toHaveLength(1);
+    const app = (await apps())[0];
+    await expect(t.mutation(internal.agent.catalog.setRelease, { actor: admin, args: { appId: app._id, versionCode: 2, channel: "stable" } })).rejects.toThrow(/waiting for approval/);
+    await expect(
+      t.mutation(internal.mdm.commands.request, { actor: admin, args: { deviceId: a.deviceId, type: "install_app", reason: "x", params: { appId: app._id, versionCode: 2 }, phrase: a.assetTag } }),
+    ).rejects.toThrow(/not in the catalog/);
+    // the next upload of that package is a standard one
+    const v3: any = await (await upload({ vc: 3 })).fin();
+    expect(v3.status).toBe("active");
+    await approvePublish(v2.commandId, "co.passportos.counter");
+    await t.mutation(internal.agent.catalog.setRelease, { actor: admin, args: { appId: app._id, versionCode: 2, channel: "stable" } });
+  });
+
+  it("rejecting or discarding the only pending version leaves no app row", async () => {
+    const r1: any = await (await upload({ vc: 1 })).fin();
+    await t.mutation(internal.mdm.commands.reject, { actor: other, args: { commandId: r1.commandId, reason: "no" } });
+    expect(await apps()).toHaveLength(0);
+    expect(((await t.run((ctx) => ctx.db.query("agentAppVersions").collect())) as any[])).toHaveLength(0);
+    const r2: any = await (await upload({ vc: 2 })).fin();
+    await t.mutation(internal.mdm.commands.cancel, { actor: admin, args: { commandId: r2.commandId } });
+    expect(await apps()).toHaveLength(0);
+    const r3 = await upload({ vc: 3 });
+    await (r3.fin() as Promise<any>);
+    vi.setSystemTime(Date.now() + 61 * 60_000);
+    await t.mutation(internal.mdm.commands.expireStale, {});
+    expect(await apps()).toHaveLength(0);
+    expect(((await t.run((ctx) => ctx.db.query("agentAppVersions").collect())) as any[])).toHaveLength(0);
+  });
+
+  it("two waiting uploads with different certs: the second approval is refused for a normal package", async () => {
+    const a: any = await (await upload({ vc: 1, cert: CERT_A })).fin();
+    const b: any = await (await upload({ vc: 2, cert: CERT_B })).fin();
+    await approvePublish(a.commandId, "co.passportos.counter");
+    await expect(approvePublish(b.commandId, "co.passportos.counter")).rejects.toThrow(/signing certificate differs/);
+    expect(((await apps())[0] as any).signingCertSha256).toBe(CERT_A);
   });
 
   it("validates the declared metadata", async () => {
@@ -158,7 +221,7 @@ describe("catalog finalize", () => {
 
   it("the ops are reachable through RPC", async () => {
     const r = await call(t as any, "agent.catalog.list", {});
-    expect(r).toEqual({ items: [] });
+    expect(r).toEqual({ items: [], pendingPackages: [] });
     const u = await call(t as any, "agent.catalog.createUpload", { packageName: "a.b", versionCode: 1, versionName: "1", sha256: hex(1), signingCertSha256: hex(2) });
     expect(u.uploadId).toBeTypeOf("string");
   });
@@ -169,20 +232,20 @@ describe("agent enrollment QR", () => {
     const bytes = apk(4096, 9 + vc);
     const r: any = await (await upload({ pkg: "company.moonlit.agent", vc, bytes, cert })).fin();
     if (r.commandId) await approvePublish(r.commandId, "company.moonlit.agent");
-    await t.mutation(internal.agent.catalog.setRelease, { actor: admin, args: { appId: r.appId, versionCode: vc, channel: "stable" } });
-    return { appId: r.appId as string, bytes };
+    await t.mutation(internal.agent.catalog.setRelease, { actor: admin, args: { packageName: "company.moonlit.agent", versionCode: vc, channel: "stable" } });
+    return { bytes };
   }
 
   it("fails clearly when no agent release exists", async () => {
     await expect(t.mutation(internal.agent.enroll.create, { actor: admin, args: {} })).rejects.toThrow(/No Moonlit Agent release/);
-    const r = await call(t as any, "agent.enroll.create", {}).catch((e: Error) => e.message);
+    const r = await call(t as any, "agent.enroll.create", {}, { via: "portal" }).catch((e: Error) => e.message);
     expect(String(r)).toMatch(/400/);
   });
 
   it("builds the exact provisioning payload and stores only a hash of the token", async () => {
     const rel = await publishAgent(1);
     const device = await mkAgentDevice(t);
-    const r: any = await t.mutation(internal.agent.enroll.create, { actor: admin, args: { deviceId: device.deviceId } });
+    const r: any = await t.mutation(internal.agent.enroll.create, { actor: admin, args: { deviceId: device.deviceId, phrase: device.assetTag } });
     expect(r.expiresAt - Date.now()).toBeGreaterThan(59 * 60_000);
     expect(r.expiresAt - Date.now()).toBeLessThanOrEqual(60 * 60_000 + 50);
     expect(r.adbSteps.join("\n")).toContain("dpm set-device-owner company.moonlit.agent/.admin.MoonlitAdminReceiver");
@@ -242,9 +305,13 @@ describe("apps endpoint", () => {
   it("serves url, sha256 and signing cert of active catalog versions only", async () => {
     const a = await enrolledAgent(t);
     const pending: any = await (await upload({ vc: 1 })).fin();
-    const path = (vc: number) => `/agent/v1/apps/${pending.appId}/${vc}`;
-    expect((await agentCall(t, "GET", path(1), a.key, a.agentDeviceId)).status).toBe(404); // not approved yet
     await approvePublish(pending.commandId, "co.passportos.counter");
+    const appId = ((await apps())[0] as any)._id;
+    const path = (vc: number) => `/agent/v1/apps/${appId}/${vc}`;
+    const v2: any = await (await upload({ vc: 2, cert: CERT_A })).fin();
+    expect(v2.status).toBe("active");
+    await t.run((ctx) => ctx.db.query("agentAppVersions").collect().then((r: any[]) => ctx.db.patch(r.find((x) => x.versionCode === 2)._id, { status: "pending_approval" })));
+    expect((await agentCall(t, "GET", path(2), a.key, a.agentDeviceId)).status).toBe(404); // not approved
     const r = await agentCall(t, "GET", path(1), a.key, a.agentDeviceId);
     expect(r.status).toBe(200);
     expect(r.json).toMatchObject({ versionCode: 1, packageName: "co.passportos.counter", sha256: await sha256Hex(apk(2048, 1)), signingCertSha256: CERT_A });
@@ -257,6 +324,7 @@ describe("apps endpoint", () => {
     const a = await enrolledAgent(t);
     const p: any = await (await upload({ vc: 1 })).fin();
     await approvePublish(p.commandId, "co.passportos.counter");
+    p.appId = ((await apps())[0] as any)._id;
     await t.mutation(internal.agent.catalog.setRelease, { actor: admin, args: { appId: p.appId, versionCode: 1, channel: "stable" } });
     const c: any = await t.mutation(internal.mdm.commands.request, {
       actor: admin,

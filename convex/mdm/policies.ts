@@ -6,7 +6,9 @@ import { audit } from "../lib/audit";
 import { fail } from "../lib/errors";
 import { LIMITS } from "../shared";
 import { getProvider } from "./provider";
-import { requireConnected, viaProvider } from "./util";
+import { completeCommand } from "./commands";
+import { APPROVAL_WINDOW_MS } from "./catalog";
+import { requireConnected, safeError, viaProvider } from "./util";
 import { processEnv } from "./env";
 
 export const DEFAULT_POLICY_KEY = "passport-kiosk-v1";
@@ -121,49 +123,104 @@ export const get = internalMutation({
   },
 });
 
-// Step 1 of an update: validate everything, compute the diff. No writes.
-export const prepareUpdate = internalQuery({
-  args: { key: v.string(), body: v.any(), reason: v.string(), confirmKey: v.string() },
-  handler: async (ctx, a) => {
-    const { enterpriseName } = await requireConnected(ctx);
-    const p = await ctx.db.query("mdmPolicies").withIndex("by_key", (q) => q.eq("key", a.key)).first();
+// mdm.policies.update is a destructive policy_change: it waits for a second admin (docs/AGENT.md section 2). Nothing is
+// patched at the provider and the stored version does not move until the approval; applyApproved then does both.
+export const update = internalMutation({
+  args: {
+    actor: vActor,
+    args: v.object({
+      key: v.string(),
+      body: v.any(),
+      reason: v.string(),
+      confirm: v.object({ assetTagOrKey: v.string() }),
+    }),
+  },
+  handler: async (ctx, { actor, args }) => {
+    if (actor.via !== "portal") fail("FORBIDDEN", "A destructive request is only available from the MyMoonlit portal");
+    await requireConnected(ctx);
+    const p = await ctx.db.query("mdmPolicies").withIndex("by_key", (q) => q.eq("key", args.key)).first();
     if (!p) fail("NOT_FOUND", "Policy not found");
-    if (a.confirmKey !== a.key) fail("VALIDATION", "Type the policy key to confirm the change");
-    const reason = a.reason.trim();
+    if (args.confirm.assetTagOrKey !== args.key) fail("VALIDATION", "Type the policy key to confirm the change");
+    const reason = args.reason.trim();
     if (!reason || reason.length > LIMITS.shortText) fail("VALIDATION", `A reason (up to ${LIMITS.shortText} characters) is required`);
-    if (!a.body || typeof a.body !== "object" || Array.isArray(a.body)) fail("VALIDATION", "Policy body must be a JSON object");
-    if (JSON.stringify(a.body).length > 64 * 1024) fail("VALIDATION", "Policy body is too large");
-    const changedKeys = changedTopLevelKeys(p.body, a.body);
+    if (!args.body || typeof args.body !== "object" || Array.isArray(args.body)) fail("VALIDATION", "Policy body must be a JSON object");
+    if (JSON.stringify(args.body).length > 64 * 1024) fail("VALIDATION", "Policy body is too large");
+    const changedKeys = changedTopLevelKeys(p.body, args.body);
     if (changedKeys.length === 0) fail("VALIDATION", "The policy body has no changes");
-    return { enterpriseName, version: p.version, changedKeys };
+    const now = Date.now();
+    const open = await ctx.db.query("mdmCommands").withIndex("by_status", (q) => q.eq("status", "awaiting_approval")).take(200);
+    if (open.some((c) => c.type === "policy_change" && !c.deviceId && c.targetKey === args.key && (c.params as { mdm?: boolean })?.mdm && c.approvalDeadline! >= now)) {
+      fail("CONFLICT", "A change to this policy is already awaiting approval");
+    }
+    const approvalDeadline = now + APPROVAL_WINDOW_MS;
+    const commandId = await ctx.db.insert("mdmCommands", {
+      type: "policy_change",
+      tier: "destructive",
+      targetKey: args.key,
+      reason,
+      params: { mdm: true, policyKey: args.key, body: args.body, baseVersion: p.version, changedKeys },
+      requestedBySub: actor.sub,
+      requestedByName: actor.name,
+      requestedByRole: actor.role,
+      requestedAt: now,
+      via: actor.via,
+      status: "awaiting_approval",
+      approvalDeadline,
+    });
+    await audit(ctx, {
+      actor,
+      action: "mdm.command.request",
+      targetType: "mdmCommand",
+      targetId: commandId,
+      meta: { type: "policy_change", tier: "destructive", policyKey: args.key, changedKeys, reason, mdm: true },
+    });
+    return { commandId, status: "awaiting_approval" as const, approvalDeadline };
   },
 });
 
-export const commitUpdate = internalMutation({
-  args: {
-    actor: vActor,
-    key: v.string(),
-    body: v.any(),
-    reason: v.string(),
-    expectedVersion: v.number(),
-    providerName: v.string(),
-    changedKeys: v.array(v.string()),
+type Applying = { enterpriseName: string; key: string; body: Record<string, unknown>; version: number; changedKeys: string[] };
+
+// Approved: claim the command once (approved -> running) and re-check the base version.
+export const beginApply = internalMutation({
+  args: { commandId: v.id("mdmCommands") },
+  handler: async (ctx, a): Promise<Applying | null> => {
+    const c = await ctx.db.get(a.commandId);
+    if (!c || c.status !== "approved" || c.type !== "policy_change") return null;
+    const p = (c.params ?? {}) as { policyKey: string; body: Record<string, unknown>; baseVersion: number; changedKeys: string[] };
+    const cur = await ctx.db.query("mdmPolicies").withIndex("by_key", (q) => q.eq("key", p.policyKey)).first();
+    if (!cur || cur.version !== p.baseVersion) {
+      await completeCommand(ctx, { ...c, status: "running" }, { ok: false, error: "The policy changed after this proposal was made. Propose again" });
+      return null;
+    }
+    const { enterpriseName } = await requireConnected(ctx);
+    await ctx.db.patch(c._id, { status: "running", startedAt: Date.now() });
+    return { enterpriseName, key: p.policyKey, body: p.body, version: cur.version, changedKeys: p.changedKeys };
   },
+});
+
+export const finishApply = internalMutation({
+  args: { commandId: v.id("mdmCommands"), ok: v.boolean(), providerName: v.optional(v.string()), error: v.optional(v.string()) },
   handler: async (ctx, a) => {
-    const p = await ctx.db.query("mdmPolicies").withIndex("by_key", (q) => q.eq("key", a.key)).first();
-    if (!p) fail("NOT_FOUND", "Policy not found");
-    if (p.version !== a.expectedVersion) fail("CONFLICT", "The policy changed while you were editing. Reload and try again");
-    const version = p.version + 1;
+    const c = await ctx.db.get(a.commandId);
+    if (!c || c.status !== "running") return;
+    if (!a.ok) {
+      await completeCommand(ctx, c, { ok: false, error: a.error });
+      return;
+    }
+    const p = (c.params ?? {}) as { policyKey: string; body: unknown; baseVersion: number; changedKeys: string[] };
+    const cur = await ctx.db.query("mdmPolicies").withIndex("by_key", (q) => q.eq("key", p.policyKey)).first();
+    if (!cur) return completeCommand(ctx, c, { ok: false, error: "Policy not found" });
+    const version = cur.version + 1;
     const now = Date.now();
-    await ctx.db.patch(p._id, { body: a.body, version, providerName: a.providerName, syncedAt: now, updatedBySub: a.actor.sub, updatedAt: now });
+    await ctx.db.patch(cur._id, { body: p.body, version, providerName: a.providerName, syncedAt: now, updatedBySub: c.requestedBySub, updatedAt: now });
     await audit(ctx, {
-      actor: a.actor,
+      actor: { sub: c.approvedBySub ?? "system", name: c.approvedByName },
       action: "mdm.policy.update",
       targetType: "mdmPolicy",
-      targetId: a.key,
-      meta: { changedKeys: a.changedKeys, version, reason: a.reason.trim() },
+      targetId: p.policyKey,
+      meta: { changedKeys: p.changedKeys, version, commandId: c._id, requestedBySub: c.requestedBySub, reason: c.reason },
     });
-    return { key: a.key, version, changedKeys: a.changedKeys };
+    await completeCommand(ctx, c, { ok: true });
   },
 });
 
@@ -183,35 +240,17 @@ export const getBody = internalQuery({
   },
 });
 
-// Two-step: prepare (validates the typed confirmation + reason) -> patch at the provider -> commit (version bump + audit).
-export const update = internalAction({
-  args: {
-    actor: vActor,
-    args: v.object({
-      key: v.string(),
-      body: v.any(),
-      reason: v.string(),
-      confirm: v.object({ assetTagOrKey: v.string() }),
-    }),
-  },
-  handler: async (ctx, { actor, args }): Promise<{ key: string; version: number; changedKeys: string[] }> => {
-    const prep: { enterpriseName: string; version: number; changedKeys: string[] } = await ctx.runQuery(internal.mdm.policies.prepareUpdate, {
-      key: args.key,
-      body: args.body,
-      reason: args.reason,
-      confirmKey: args.confirm.assetTagOrKey,
-    });
-    const { providerName } = await viaProvider(() =>
-      getProvider().upsertPolicy({ enterpriseName: prep.enterpriseName, policyKey: args.key, body: args.body }),
-    );
-    return ctx.runMutation(internal.mdm.policies.commitUpdate, {
-      actor,
-      key: args.key,
-      body: args.body,
-      reason: args.reason,
-      expectedVersion: prep.version,
-      providerName,
-      changedKeys: prep.changedKeys,
-    });
+// Scheduled by mdm.commands.approve for an approved mdm policy_change: patch the provider, then bump the version.
+export const applyApproved = internalAction({
+  args: { commandId: v.id("mdmCommands") },
+  handler: async (ctx, a) => {
+    const job: Applying | null = await ctx.runMutation(internal.mdm.policies.beginApply, { commandId: a.commandId });
+    if (!job) return;
+    try {
+      const { providerName } = await viaProvider(() => getProvider().upsertPolicy({ enterpriseName: job.enterpriseName, policyKey: job.key, body: job.body }));
+      await ctx.runMutation(internal.mdm.policies.finishApply, { commandId: a.commandId, ok: true, providerName });
+    } catch (e) {
+      await ctx.runMutation(internal.mdm.policies.finishApply, { commandId: a.commandId, ok: false, error: safeError(e) });
+    }
   },
 });
