@@ -9,6 +9,7 @@
  */
 
 import type * as agent_auth from "../agent/auth.js";
+import type * as agent_bootstrap from "../agent/bootstrap.js";
 import type * as agent_catalog from "../agent/catalog.js";
 import type * as agent_catalogCore from "../agent/catalogCore.js";
 import type * as agent_core from "../agent/core.js";
@@ -68,6 +69,7 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   "agent/auth": typeof agent_auth;
+  "agent/bootstrap": typeof agent_bootstrap;
   "agent/catalog": typeof agent_catalog;
   "agent/catalogCore": typeof agent_catalogCore;
   "agent/core": typeof agent_core;
