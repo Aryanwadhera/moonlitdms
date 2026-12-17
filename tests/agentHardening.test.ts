@@ -280,6 +280,19 @@ describe("policy assign: server-side freshness", () => {
 describe("ack carries the server status", () => {
   const ack = (a: any, id: string, status: string) => agentCall(t, "POST", "/agent/v1/commands/ack", a.key, a.agentDeviceId, { id, status });
 
+  it("allows cancelling a received command; the running ack then aborts it", async () => {
+    const a = await enrolledAgent(t);
+    const c = await request(a.deviceId, "ring");
+    expect((await ack(a, c.commandId, "received")).json).toMatchObject({ status: "received" });
+    await t.mutation(internal.mdm.commands.cancel, { actor: admin, args: { commandId: c.commandId } });
+    expect((await ack(a, c.commandId, "running")).json).toMatchObject({ status: "cancelled" });
+    expect((await ack(a, c.commandId, "done")).json).toMatchObject({ status: "cancelled" });
+    const r = await request(a.deviceId, "ring");
+    await ack(a, r.commandId, "received");
+    await ack(a, r.commandId, "running");
+    await expect(t.mutation(internal.mdm.commands.cancel, { actor: admin, args: { commandId: r.commandId } })).rejects.toThrow(/cannot be cancelled/);
+  });
+
   it("returns cancelled and expired so the agent can abort", async () => {
     const a = await enrolledAgent(t);
     const ring = await request(a.deviceId, "ring");

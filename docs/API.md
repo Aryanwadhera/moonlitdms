@@ -88,7 +88,7 @@ Conventions:
     - `mdm?: { lastSeenAt?, policyCompliant?, batteryPct? }` (Phase 2)
 - **`devices.get`**
   - args: `{ deviceId }`
-  - returns `DeviceDetail`: every device field, plus `location?`, `insurance: Insurance[]` (newest first, `policyNumberLast4` only), `claims: Claim[]`, `connections: Connection[]` (`iccidLast4` only), `files: FileMeta[]`, `mdm?: Snapshot`, and `passport?`.
+  - returns `DeviceDetail`: every device field, plus `location?`, `insurance: Insurance[]` (newest first, `policyNumberLast4` only), `claims: Claim[]`, `connections: Connection[]` (`iccidLast4` only), `files: FileMeta[]`, `mdm?: Snapshot`, and `passport?`. It also returns `awaitingReenrollUntil?` (epoch ms): set by an approved `reenroll`, it is the end of the 24-hour window in which a new agent may enroll for this device.
 - **`devices.create`**
   - args: device fields. **Required:** `name`, `type`, `serial`, `purpose`. Optional: `status` (default `in_stock`), `make`, `model`, `imei`, `imei2`, `wifiMac`, `ethernetMac`, `osName`, `locationId`, `assigneeSub`, `assigneeName`, `assigneeTeam`, `purposeNote`, the purchase and warranty fields, and `notes`.
   - Generates `assetTag` (`ML-0001`, …). Returns `{ deviceId, assetTag }`.
@@ -192,7 +192,7 @@ Ticket redemption, called by the browser:
     - `phrase` = the asset tag. The approver must be a **different** admin or owner.
     - Break-glass self-approval: only when the requester is `staff_owner`, the token carries `soleAdmin: true`, 15 minutes have passed since the request, and `selfApproveReason` is given.
   - **`mdm.command.reject`**: args `{ commandId, reason }`.
-  - **`mdm.command.cancel`**: args `{ commandId }`, for the requester or any admin.
+  - **`mdm.command.cancel`**: args `{ commandId }`, for the requester or any admin. Allowed while the command is `awaiting_approval`, `approved`, `pending` or `received`; once the device reports `running`, it returns CONFLICT. A cancelled `received` command never runs, because the agent's `running` ack gets `cancelled` back and aborts.
   - **`mdm.command.list`**: args `{ deviceId?, status?, cursor? }`.
   - **`mdm.approvals.pending`**: returns the destructive requests waiting for approval, with device, requester, reason and deadline.
   - The old `mdm.command.confirm` is **removed**. Approval replaces it.

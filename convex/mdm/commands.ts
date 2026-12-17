@@ -316,7 +316,9 @@ export const reject = internalMutation({
   },
 });
 
-// The requester or any admin may cancel, until the device has the command.
+// The requester or any admin may cancel until the device reports `running`. A `received` command is still
+// cancellable: the agent re-reads the status from its `running` ack and aborts on `cancelled` (docs/AGENT.md §5).
+const CANCELLABLE = new Set(["awaiting_approval", "approved", "pending", "received"]);
 export const cancel = internalMutation({
   args: { actor: vActor, args: v.object({ commandId: v.id("mdmCommands") }) },
   handler: async (ctx, { actor, args }) => {
@@ -324,7 +326,7 @@ export const cancel = internalMutation({
     const c = await ctx.db.get(args.commandId);
     if (!c) fail("NOT_FOUND", "Command not found");
     const eff = effectiveStatus(c, Date.now());
-    if (eff !== c.status || (c.status !== "awaiting_approval" && c.status !== "approved" && c.status !== "pending")) {
+    if (eff !== c.status || !CANCELLABLE.has(c.status)) {
       fail("CONFLICT", `This command is ${eff} and cannot be cancelled`);
     }
     await ctx.db.patch(c._id, { status: "cancelled" });
