@@ -13,4 +13,7 @@ export const agentOps: OpRegistry = {
   "agent.policy.get": { kind: "mutation", ref: internal.agent.policies.get },
   "agent.policy.propose": { kind: "mutation", ref: internal.agent.policies.propose },
   "agent.policy.assign": { kind: "mutation", ref: internal.agent.policies.assign },
+  "mdm.live.start": { kind: "mutation", ref: internal.agent.live.start },
+  "help.list": { kind: "query", ref: internal.agent.help.list },
+  "help.resolve": { kind: "mutation", ref: internal.agent.help.resolve },
 };

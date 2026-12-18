@@ -3,7 +3,6 @@ package company.moonlit.agent.kiosk
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -67,6 +66,7 @@ class NoticeActivity : AppCompatActivity() {
         text = TextView(this).apply {
             setTextColor(Color.WHITE)
             textSize = 20f
+            typeface = Brand.SANS_MEDIUM
             gravity = Gravity.CENTER
             setPadding(pad, pad, pad, pad)
         }
@@ -89,11 +89,8 @@ class NoticeActivity : AppCompatActivity() {
         countdown = i.getBooleanExtra(EXTRA_COUNTDOWN, false)
         fromAgentScreen = i.getBooleanExtra(EXTRA_FROM_AGENT_SCREEN, false)
         endAt = SystemClock.elapsedRealtime() + i.getLongExtra(EXTRA_DURATION, Notices.SHORT_MS)
-        val bg = GradientDrawable().apply {
-            cornerRadius = 20f * resources.displayMetrics.density
-            setColor(if (i.getBooleanExtra(EXTRA_WARNING, false)) Color.argb(235, 176, 28, 28) else Color.argb(225, 17, 17, 17))
-        }
-        text.background = bg
+        // The one Moonlit card look (dark #111111, accent outline), shared with the banners over the kiosk.
+        text.background = Brand.cardBackground(this, if (i.getBooleanExtra(EXTRA_WARNING, false)) Brand.WARN else Brand.DOT)
         update()
     }
 

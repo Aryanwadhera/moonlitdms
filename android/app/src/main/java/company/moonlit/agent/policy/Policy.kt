@@ -7,6 +7,11 @@ data class KioskPolicy(val mode: String, val pkg: String?)
 data class RequiredApp(val appId: String, val minVersionCode: Long)
 data class SystemUpdate(val type: String, val startMinutes: Int, val endMinutes: Int)
 
+/** `apps`: "allowlist" suspends every launchable app outside the allowed set; anything else (or absent) is open. */
+data class AppsPolicy(val mode: String, val allow: List<String>, val removeUnlisted: Boolean) {
+    val isAllowlist: Boolean get() = mode == "allowlist"
+}
+
 /** Policy owned by moonlitdms (docs/AGENT.md section 7). Parsing is tolerant: every field is optional. */
 data class Policy(
     val kiosk: KioskPolicy?,
@@ -19,7 +24,12 @@ data class Policy(
     val reportLocation: Boolean,
     val heartbeatSeconds: Int?,
     val pollSeconds: Int?,
+    val apps: AppsPolicy? = null,
+    val moonlitWallpaper: Boolean = false,
 ) {
+    /** A policy with no kiosk (the demo profile): Home is the permanent app grid and there is no lock task. */
+    val isOpenHome: Boolean get() = kiosk?.pkg == null
+
     companion object {
         fun parse(json: JSONObject): Policy {
             val k = json.optJSONObject("kiosk")
@@ -43,6 +53,13 @@ data class Policy(
             val su = json.optJSONObject("systemUpdate")?.let {
                 SystemUpdate(it.optString("type", "automatic"), it.optInt("startMinutes", 120), it.optInt("endMinutes", 300))
             }
+            val appsPolicy = json.optJSONObject("apps")?.let { o ->
+                AppsPolicy(
+                    mode = o.optString("mode", "open"),
+                    allow = o.optJSONArray("allow")?.let { a -> (0 until a.length()).mapNotNull { i -> a.optString(i).trim().takeIf { x -> x.isNotEmpty() } } } ?: emptyList(),
+                    removeUnlisted = o.optBoolean("removeUnlisted", false),
+                )
+            }
             return Policy(
                 kiosk = kiosk,
                 requiredApps = apps,
@@ -54,6 +71,8 @@ data class Policy(
                 reportLocation = json.optBoolean("reportLocation", false),
                 heartbeatSeconds = json.optInt("heartbeatSeconds", 0).takeIf { it > 0 },
                 pollSeconds = json.optInt("pollSeconds", 0).takeIf { it > 0 },
+                apps = appsPolicy,
+                moonlitWallpaper = json.optBoolean("moonlitWallpaper", false),
             )
         }
 

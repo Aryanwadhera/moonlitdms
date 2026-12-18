@@ -6,8 +6,13 @@ import { audit } from "./lib/audit";
 import { fail } from "./lib/errors";
 import { checkArgs, nullableFields, optionalFields, toChanges } from "./lib/validate";
 import { validateExitPin, MAX_EXIT_CODES } from "./agent/pin";
+import { seal, type Sealed } from "./lib/crypto";
 import type { Actor } from "./lib/actor";
 import { ADMIN_ROLES, vLocationKind } from "./shared";
+
+export const MAX_WIFI_NETWORKS = 5;
+const wifiView = (l: Doc<"deviceLocations">) =>
+  (l.wifiNetworks ?? []).map((w) => ({ id: w.id, ssid: w.ssid, security: w.security, hidden: w.hidden, hasPassword: w.password !== undefined }));
 
 const optionalLocationFields = {
   address: v.string(),
@@ -33,8 +38,18 @@ export const list = internalQuery({
     let rows = await ctx.db.query("deviceLocations").withIndex("by_name").collect();
     if (!args.includeArchived) rows = rows.filter((l) => !l.archivedAt);
     const items = [];
-    for (const { exitCodes, ...l } of rows) items.push({ ...l, exitCodeCount: exitCodes?.length ?? 0, deviceCount: await activeDeviceCount(ctx, l._id) });
+    for (const { exitCodes, wifiNetworks: _w, ...l } of rows) {
+      items.push({ ...l, exitCodeCount: exitCodes?.length ?? 0, wifiNetworks: wifiView({ ...l, exitCodes, wifiNetworks: _w } as Doc<"deviceLocations">), deviceCount: await activeDeviceCount(ctx, l._id) });
+    }
     return { items };
+  },
+});
+
+export const get = internalQuery({
+  args: { actor: vActor, args: v.object({ locationId: v.id("deviceLocations") }) },
+  handler: async (ctx, { args }) => {
+    const { exitCodes, wifiNetworks, ...l } = await getLocation(ctx, args.locationId);
+    return { ...l, exitCodeCount: exitCodes?.length ?? 0, wifiNetworks: wifiView({ ...l, wifiNetworks } as Doc<"deviceLocations">), deviceCount: await activeDeviceCount(ctx, l._id) };
   },
 });
 
@@ -157,6 +172,86 @@ export const exitCodesRemove = internalMutation({
     await ctx.db.patch(loc._id, { exitCodes: codes.filter((c) => c.id !== args.id) });
     await bumpLocationAgents(ctx, loc._id);
     await audit(ctx, { actor, action: "location.exitCode.remove", targetType: "location", targetId: loc._id, meta: { label: code.label } });
+    return { ok: true };
+  },
+});
+
+// ---------- store Wi-Fi (docs/AGENT.md section 7) ----------
+
+const SSID_MAX = 32;
+const WIFI_PASSWORD_MIN = 8;
+const WIFI_PASSWORD_MAX = 63;
+
+function requireWifiAdmin(actor: Actor) {
+  if (actor.via !== "portal") fail("FORBIDDEN", "Store Wi-Fi can only be changed from the MyMoonlit portal");
+  if (!ADMIN_ROLES.some((r) => r === actor.role)) fail("FORBIDDEN", "Admin access required");
+}
+
+export const wifiSet = internalMutation({
+  args: {
+    actor: vActor,
+    args: v.object({
+      locationId: v.id("deviceLocations"),
+      id: v.optional(v.string()),
+      ssid: v.string(),
+      security: v.union(v.literal("open"), v.literal("wpa2"), v.literal("wpa3")),
+      hidden: v.optional(v.boolean()),
+      password: v.optional(v.string()),
+    }),
+  },
+  handler: async (ctx, { actor, args }) => {
+    requireWifiAdmin(actor);
+    const loc = await getLocation(ctx, args.locationId);
+    if (args.ssid.length < 1 || args.ssid.length > SSID_MAX) fail("VALIDATION", `ssid must be 1 to ${SSID_MAX} characters`);
+    const nets = [...(loc.wifiNetworks ?? [])];
+    const at = args.id === undefined ? -1 : nets.findIndex((w) => w.id === args.id);
+    if (args.id !== undefined && at < 0) fail("NOT_FOUND", "Wi-Fi network not found");
+    if (nets.some((w, i) => i !== at && w.ssid === args.ssid)) fail("CONFLICT", "This location already has a network with that name");
+
+    let password: Sealed | undefined;
+    if (args.security === "open") {
+      if (args.password !== undefined && args.password !== "") fail("VALIDATION", "An open network has no password");
+    } else if (args.password !== undefined && args.password !== "") {
+      if (args.password.length < WIFI_PASSWORD_MIN || args.password.length > WIFI_PASSWORD_MAX) fail("VALIDATION", `password must be ${WIFI_PASSWORD_MIN} to ${WIFI_PASSWORD_MAX} characters`);
+      password = await seal(args.password);
+    } else if (at >= 0 && nets[at].password) {
+      password = nets[at].password; // editing without retyping the password keeps the stored one
+    } else {
+      fail("VALIDATION", "A password is required for a secured network");
+    }
+
+    const now = Date.now();
+    const id = at >= 0 ? nets[at].id : newCodeId();
+    const entry = { id, ssid: args.ssid, security: args.security, hidden: args.hidden ?? false, ...(password ? { password } : {}), createdAt: now, createdBySub: actor.sub };
+    if (at >= 0) nets[at] = entry;
+    else {
+      if (nets.length >= MAX_WIFI_NETWORKS) fail("CONFLICT", `A location can have at most ${MAX_WIFI_NETWORKS} Wi-Fi networks`);
+      nets.push(entry);
+    }
+    await ctx.db.patch(loc._id, { wifiNetworks: nets });
+    await bumpLocationAgents(ctx, loc._id);
+    await audit(ctx, {
+      actor,
+      action: "location.wifi.set",
+      targetType: "location",
+      targetId: loc._id,
+      meta: { ssid: args.ssid, security: args.security, hidden: entry.hidden, passwordChanged: args.password !== undefined && args.password !== "", replaced: at >= 0 },
+    });
+    return { id, replaced: at >= 0 };
+  },
+});
+
+export const wifiRemove = internalMutation({
+  args: { actor: vActor, args: v.object({ locationId: v.id("deviceLocations"), id: v.string() }) },
+  handler: async (ctx, { actor, args }) => {
+    requireWifiAdmin(actor);
+    const loc = await getLocation(ctx, args.locationId);
+    const nets = loc.wifiNetworks ?? [];
+    const net = nets.find((w) => w.id === args.id);
+    if (!net) fail("NOT_FOUND", "Wi-Fi network not found");
+    await ctx.db.patch(loc._id, { wifiNetworks: nets.filter((w) => w.id !== args.id) });
+    await bumpLocationAgents(ctx, loc._id);
+    await audit(ctx, { actor, action: "location.wifi.remove", targetType: "location", targetId: loc._id, meta: { ssid: net.ssid } });
     return { ok: true };
   },
 });

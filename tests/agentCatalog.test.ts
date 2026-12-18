@@ -341,7 +341,7 @@ describe("apps endpoint", () => {
 describe("agent policies", () => {
   it("seeds passport-kiosk-agent-v1 and bumps the version only after approval", async () => {
     const list: any = await t.mutation(internal.agent.policies.list, { actor: admin, args: {} });
-    expect(list.items.map((p: any) => [p.key, p.version])).toEqual([["passport-kiosk-agent-v1", 1]]);
+    expect(list.items.map((p: any) => [p.key, p.version])).toEqual([["passport-kiosk-agent-v1", 1], ["moonlit-demo-agent-v1", 1]]);
     const cur = list.items[0].body;
 
     await expect(t.mutation(internal.agent.policies.propose, { actor: { ...admin, via: undefined }, args: { key: "passport-kiosk-agent-v1", body: { ...cur, reportLocation: true }, reason: "r" } })).rejects.toThrow(/portal/);

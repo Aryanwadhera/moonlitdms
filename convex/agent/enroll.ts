@@ -8,7 +8,7 @@ import { processEnv } from "../mdm/env";
 import { vDevicePurpose } from "../shared";
 import { AGENT_PACKAGE } from "../mdm/catalog";
 import { validateSupportPin } from "./pin";
-import { DEFAULT_AGENT_POLICY_KEY, ensureAgentPolicySeeded } from "./util";
+import { DEFAULT_AGENT_POLICY_KEY, DEMO_AGENT_POLICY_KEY, ensureAgentPolicySeeded } from "./util";
 
 const ENROLL_TTL_MS = 60 * 60 * 1000;
 const ADMIN_COMPONENT = `${AGENT_PACKAGE}/.admin.MoonlitAdminReceiver`;
@@ -45,7 +45,7 @@ export const create = internalMutation({
     // Standard tier, portal only: a token can bind (and so take over) a device, so an API key never mints one.
     if (actor.via !== "portal") fail("FORBIDDEN", "Creating an enrollment token is only available from the MyMoonlit portal");
     const supportPin = args.supportPin === undefined ? undefined : validateSupportPin(args.supportPin, "supportPin");
-    const policyKey = args.policyKey ?? DEFAULT_AGENT_POLICY_KEY;
+    const policyKey = args.policyKey ?? (args.purpose === "demo" ? DEMO_AGENT_POLICY_KEY : DEFAULT_AGENT_POLICY_KEY);
     await ensureAgentPolicySeeded(ctx);
     const policy = await ctx.db.query("agentPolicies").withIndex("by_key", (q) => q.eq("key", policyKey)).first();
     if (!policy) fail("NOT_FOUND", "Policy not found");

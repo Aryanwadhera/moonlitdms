@@ -5,7 +5,8 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { internalAction, internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "../_generated/server";
 import { activateCatalogVersion, discardCatalogVersion } from "../agent/catalogCore";
 import { applyPolicyAssign, applyPolicyProposal } from "../agent/policyCore";
-import { activeAgentFor, revokeAgentsFor } from "../agent/util";
+import { LIVE_COMMAND_MS } from "../agent/live";
+import { activeAgentFor, extendLive, revokeAgentsFor } from "../agent/util";
 import { vActor, type Actor } from "../lib/actor";
 import { audit } from "../lib/audit";
 import { fail } from "../lib/errors";
@@ -184,6 +185,9 @@ export const request = internalMutation({
       meta: { type, tier: spec.tier, provider, reason, via: actor.via ?? null, paramKeys: Object.keys(params ?? {}) }, // names only: never a PIN hash
     });
     if (!destructive && provider !== "agent") await scheduleExecute(ctx, commandId);
+    // A command request keeps the agent in live mode (fast polling) for 3 minutes so the result comes back quickly.
+    const liveAd = await activeAgentFor(ctx, device._id);
+    if (liveAd) await extendLive(ctx, liveAd, LIVE_COMMAND_MS, now);
     return destructive
       ? { commandId, status: "awaiting_approval" as const, approvalDeadline: now + APPROVAL_WINDOW_MS }
       : { commandId, status: "pending" as const };

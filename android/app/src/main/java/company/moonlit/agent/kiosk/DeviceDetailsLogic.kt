@@ -130,12 +130,14 @@ object DeviceDetailsFormat {
 
         out += DetailsSection(
             "Store & assignment",
-            listOf(
-                "Store" to text(str(loc, "name")),
-                "Address" to text(str(loc, "address")),
-                "Assigned to" to text(str(assign, "assigneeName")),
-                "Team" to text(str(assign, "assigneeTeam")),
-            ),
+            buildList {
+                add("Store" to text(str(loc, "name")))
+                add("Address" to text(str(loc, "address")))
+                add("Assigned to" to text(str(assign, "assigneeName")))
+                add("Team" to text(str(assign, "assigneeTeam")))
+                // Only shown when the device is assigned to a client; older servers never send it.
+                str(assign, "clientName")?.let { add("Client" to it) }
+            },
         )
 
         out += DetailsSection(

@@ -2,7 +2,8 @@ import { v } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "../_generated/server";
 import { audit } from "../lib/audit";
-import { hmacHex } from "../lib/crypto";
+import { hmacHex, open, type Sealed } from "../lib/crypto";
+import { processEnv } from "../mdm/env";
 import { fail } from "../lib/errors";
 import { completeCommand, effectiveStatus } from "../mdm/commands";
 import { commandLabel } from "../mdm/catalog";
@@ -11,7 +12,7 @@ import { DEVICE_PURPOSES } from "../shared";
 import { nextAssetTag, normSerial } from "../devices";
 import { vTelemetry, type Telemetry } from "./telemetry";
 import { stripPin } from "./pin";
-import { activeAgentFor, DEFAULT_AGENT_POLICY_KEY, ensureAgentPolicySeeded } from "./util";
+import { activeAgentFor, DEFAULT_AGENT_POLICY_KEY, DEMO_AGENT_POLICY_KEY, ensureAgentPolicySeeded } from "./util";
 
 const KIOSK_RUNNING_MS = 3 * 60 * 1000;
 const WIPE_SILENT_MS = 5 * 60 * 1000;
@@ -182,7 +183,9 @@ export const register = internalMutation({
     }
 
     await ensureAgentPolicySeeded(ctx);
-    const policy = await ctx.db.query("agentPolicies").withIndex("by_key", (q) => q.eq("key", enr.policyKey)).first();
+    // A demo device with no policy yet gets the demo policy, unless the enrollment named another one on purpose.
+    const policyKey = device.purpose === "demo" && enr.policyKey === DEFAULT_AGENT_POLICY_KEY && !device.mdmPolicyKey ? DEMO_AGENT_POLICY_KEY : enr.policyKey;
+    const policy = await ctx.db.query("agentPolicies").withIndex("by_key", (q) => q.eq("key", policyKey)).first();
     const agentDeviceId = await ctx.db.insert("agentDevices", {
       deviceId: device._id,
       publicKeyJwk: a.publicKeyJwk,
@@ -191,7 +194,7 @@ export const register = internalMutation({
       agentVersion: a.agentVersion,
       registeredAt: now,
       lastSeenAt: now,
-      policyKey: enr.policyKey,
+      policyKey,
       supportPin: enr.supportPin,
     });
     await ctx.db.patch(enr._id, { usedAt: now, deviceId: device._id });
@@ -199,7 +202,7 @@ export const register = internalMutation({
       ...fill,
       mdmProvider: "agent",
       mdmDeviceName: agentDeviceId,
-      mdmPolicyKey: enr.policyKey,
+      mdmPolicyKey: policyKey,
       awaitingReenrollUntil: undefined,
       updatedAt: now,
     });
@@ -288,17 +291,48 @@ async function stableAppFor(ctx: QueryCtx, packageName: string | undefined) {
   return ver ? { appId: app._id as string, packageName: ver.packageName, versionCode: ver.versionCode, versionName: ver.versionName } : undefined;
 }
 
-async function liveAgent(ctx: QueryCtx, id: Id<"agentDevices">) {
+export async function liveAgent(ctx: QueryCtx, id: Id<"agentDevices">) {
   const ad = await ctx.db.get(id);
   if (!ad || ad.revokedAt !== undefined) fail("AGENT_REVOKED", "This device is not managed");
   return ad;
+}
+
+/** `liveUntil` goes into a response only while live mode is on. */
+const liveField = (ad: Doc<"agentDevices">, now: number) => (ad.liveUntil !== undefined && ad.liveUntil > now ? { liveUntil: ad.liveUntil } : {});
+
+/** Store Wi-Fi of a location, passwords opened from their seals. Only ever built for the device's own policy response. */
+async function wifiFor(loc: Doc<"deviceLocations"> | null) {
+  const out: { ssid: string; security: "open" | "wpa2" | "wpa3"; hidden: boolean; password?: string }[] = [];
+  for (const w of loc?.wifiNetworks ?? []) {
+    if (w.security === "open") {
+      out.push({ ssid: w.ssid, security: w.security, hidden: w.hidden });
+      continue;
+    }
+    if (!w.password) continue;
+    try {
+      out.push({ ssid: w.ssid, security: w.security, hidden: w.hidden, password: await open(w.password as Sealed) });
+    } catch {
+      // a missing or wrong key must not stop the device from getting the rest of its policy; the network is skipped
+    }
+  }
+  return out;
+}
+
+function supportContact() {
+  const env = processEnv();
+  const email = env.DMS_SUPPORT_EMAIL?.trim();
+  const phone = env.DMS_SUPPORT_PHONE?.trim();
+  return email || phone ? { support: { ...(email ? { email } : {}), ...(phone ? { phone } : {}) } } : {};
 }
 
 const effectiveVersion = (policyVersion: number, ad: Doc<"agentDevices">) => policyVersion + (ad.pinRev ?? 0);
 
 export const commandsFor = internalQuery({
   args: { agentDeviceId: v.id("agentDevices") },
-  handler: async (ctx, a) => ({ commands: await deliverable(ctx, await liveAgent(ctx, a.agentDeviceId)) }),
+  handler: async (ctx, a) => {
+    const ad = await liveAgent(ctx, a.agentDeviceId);
+    return { commands: await deliverable(ctx, ad), ...liveField(ad, Date.now()) };
+  },
 });
 
 export const policyFor = internalQuery({
@@ -321,6 +355,8 @@ export const policyFor = internalQuery({
       policy: stripPin(p.body),
       ...(ad.supportPin ? { supportPin: ad.supportPin } : {}),
       supportPins,
+      wifiNetworks: await wifiFor(loc),
+      ...supportContact(),
       ...(kioskApp ? { kioskApp } : {}),
     };
   },
@@ -388,7 +424,7 @@ export const deviceInfoFor = internalMutation({
         purpose: d.purpose,
       },
       ...(loc ? { location: { name: loc.name, address: loc.address } } : {}),
-      assignment: { assigneeName: d.assigneeName, assigneeTeam: d.assigneeTeam },
+      assignment: { assigneeName: d.assigneeName, assigneeTeam: d.assigneeTeam, ...(d.clientName ? { clientName: d.clientName } : {}) },
       purchase: { purchaseDate: d.purchaseDate, vendor: d.vendor },
       warranty: { warrantyEnd: d.warrantyEnd, warrantyProvider: d.warrantyProvider },
       ...(insurance ? { insurance } : {}),
@@ -557,6 +593,7 @@ export const heartbeat = internalMutation({
       policyVersion: policy ? effectiveVersion(policy.version, ad) : 0,
       ...(kioskApp ? { kioskAppVersionCode: kioskApp.versionCode } : {}),
       commands: await deliverable(ctx, ad),
+      ...liveField(ad, now),
     };
   },
 });

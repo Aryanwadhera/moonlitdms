@@ -5,7 +5,9 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
+import android.content.BroadcastReceiver
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.BatteryManager
 import android.os.IBinder
@@ -19,7 +21,14 @@ import androidx.work.WorkManager
 import company.moonlit.agent.R
 import company.moonlit.agent.commands.rethrowIfScopeCancelled
 import company.moonlit.agent.graph
+import company.moonlit.agent.kiosk.BannerGate
+import company.moonlit.agent.kiosk.BannerSpec
 import company.moonlit.agent.kiosk.CornerOverlay
+import company.moonlit.agent.kiosk.Brand
+import company.moonlit.agent.kiosk.KioskState
+import company.moonlit.agent.kiosk.LowBattery
+import company.moonlit.agent.net.ConnState
+import company.moonlit.agent.net.Connectivity
 import company.moonlit.agent.kiosk.KioskSetup
 import company.moonlit.agent.kiosk.SetupErrors
 import company.moonlit.agent.kiosk.SetupStatus
@@ -61,14 +70,49 @@ class Backoff(private val baseMs: Long = 5_000, private val maxMs: Long = 5 * 60
 class AgentService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val wake = Channel<Unit>(Channel.CONFLATED)
+    private val pollWake = Channel<Unit>(Channel.CONFLATED)
+    private val appsWake = Channel<Unit>(Channel.CONFLATED)
     private var main: Job? = null
     private var overlay: CornerOverlay? = null
+    private var packageReceiver: BroadcastReceiver? = null
+    private var netListener: ((company.moonlit.agent.net.NetSnapshot) -> Unit)? = null
+    private var wasOnline = true
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         scheduleWatchdog(this)
+        graph.network.start()
+        // Live mode starting wakes the sleeping loops so they switch to the fast intervals at once.
+        LiveState.onStart = {
+            wake.trySend(Unit)
+            pollWake.trySend(Unit)
+        }
+        // Coming back online: sync right away (heartbeat, queued help requests, kiosk install retry).
+        val l: (company.moonlit.agent.net.NetSnapshot) -> Unit = { snap ->
+            val online = snap.state == ConnState.ONLINE
+            if (online && !wasOnline) {
+                wake.trySend(Unit)
+                pollWake.trySend(Unit)
+                KioskSetup.wake.trySend(Unit)
+            }
+            wasOnline = online
+        }
+        netListener = l
+        graph.network.addListener(l)
+        // A package was added: re-run the app lockdown (a new app outside the allowlist is suspended or removed).
+        val r = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                appsWake.trySend(Unit)
+            }
+        }
+        packageReceiver = r
+        androidx.core.content.ContextCompat.registerReceiver(
+            this, r,
+            IntentFilter(Intent.ACTION_PACKAGE_ADDED).apply { addDataScheme("package") },
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -122,6 +166,8 @@ class AgentService : Service() {
         scope.launch { housekeeping() }
         scope.launch { pollLoop(engine) }
         scope.launch { kioskLoop(engine) }
+        scope.launch { appsLoop(engine) }
+        scope.launch { bannerLoop() }
         heartbeatLoop(engine)
     }
 
@@ -135,7 +181,7 @@ class AgentService : Service() {
                 engine.heartbeat()
                 backoff.reset()
                 auth.onSuccess()
-                waitMs = store.heartbeatSeconds * 1000L
+                waitMs = LiveMode.heartbeatWaitMs(store.heartbeatSeconds, LiveState.liveUntil, serverNow(store))
             } catch (e: UnauthorizedException) {
                 // Never leaves management: the kiosk and the last applied policy stay in force. A transient 401
                 // backs off (clock already resynced by the client) forever; AGENT_REVOKED parks us at 6 h.
@@ -157,24 +203,26 @@ class AgentService : Service() {
         val backoff = Backoff(baseMs = 3_000, maxMs = 60_000)
         val auth = AuthRetry(jitter = { it / 2 + Random.nextLong(it / 2 + 1) })
         while (scope.isActive) {
-            var waitMs = store.pollSeconds * 1000L
+            var waitMs = LiveMode.pollWaitMs(store.pollSeconds, LiveState.liveUntil, serverNow(store))
             if (store.revoked) {
                 // Revoked: stop polling commands entirely. The heartbeat loop retries every 6 h and clears the flag.
                 delay(REVOKED_POLL_IDLE_MS)
                 continue
             }
-            if (screenOnOrCharging()) {
+            if (LiveMode.shouldPoll(screenOnOrCharging(), LiveState.liveUntil, serverNow(store))) {
                 try {
                     engine.poll()
                     backoff.reset()
                     auth.onSuccess()
+                    // The poll itself may have switched live mode on or off.
+                    waitMs = LiveMode.pollWaitMs(store.pollSeconds, LiveState.liveUntil, serverNow(store))
                 } catch (e: UnauthorizedException) {
                     waitMs = auth.onUnauthorized(e.revoked)
                 } catch (e: Exception) {
                     waitMs = backoff.next()
                 }
             }
-            delay(waitMs)
+            withTimeoutOrNull(waitMs) { pollWake.receive() }
         }
     }
 
@@ -205,6 +253,90 @@ class AgentService : Service() {
         }
     }
 
+    /** Re-runs the app lockdown shortly after a package was added (debounced), and keeps it from running in parallel. */
+    private suspend fun appsLoop(engine: SyncEngine) {
+        while (scope.isActive) {
+            appsWake.receive()
+            delay(2_000)
+            appsWake.tryReceive()
+            engine.enforceApps()
+        }
+    }
+
+    /**
+     * The banner layer over the kiosk app, once a second: "No internet" / "Wi-Fi connected but no internet" after 10 s, then a
+     * 3 s "Back online"; a low-battery notice (at or below 15% and not charging) once per 15 minutes.
+     */
+    private suspend fun bannerLoop() {
+        val g = graph
+        var problemShown = false
+        var backOnlineSince = 0L
+        var lowShownAt = 0L
+        var lowUntil = 0L
+        while (scope.isActive) {
+            withContext(Dispatchers.Main) {
+                val ov = overlay ?: return@withContext
+                val now = System.currentTimeMillis()
+                val allowed = BannerGate.allowed(
+                    hasKiosk = g.policy()?.kiosk?.pkg != null,
+                    lost = g.store.lostMode,
+                    unlocked = SupportSession.isActive(applicationContext),
+                    agentScreenVisible = KioskState.agentScreenVisible,
+                )
+                if (!allowed) {
+                    problemShown = false
+                    backOnlineSince = 0L
+                    ov.showBanner(null)
+                    return@withContext
+                }
+                val snap = g.network.snapshot()
+                var spec: BannerSpec? = null
+                when (val b = Connectivity.banner(snap.state, snap.notOnlineSince, now, problemShown, backOnlineSince)) {
+                    is Connectivity.Banner.Problem -> {
+                        problemShown = true
+                        backOnlineSince = 0L
+                        spec = BannerSpec(
+                            key = "net:${b.state}:${snap.ssid}",
+                            title = Connectivity.title(b.state),
+                            subtitle = snap.ssid?.let { "Wi-Fi: $it" } ?: "No Wi-Fi connection",
+                            accent = Brand.WARN,
+                            actions = listOf("Wi-Fi" to { ov.openWifiPanel() }, "Try again" to { ov.tryAgain() }),
+                        )
+                    }
+                    Connectivity.Banner.BackOnline -> {
+                        if (problemShown) {
+                            problemShown = false
+                            backOnlineSince = now
+                        }
+                        spec = BannerSpec(key = "net:back", title = "Back online")
+                    }
+                    Connectivity.Banner.Hidden -> backOnlineSince = 0L
+                }
+                if (spec == null) {
+                    val (level, charging) = batteryState()
+                    if (now < lowUntil) {
+                        spec = BannerSpec(key = "battery", title = LowBattery.title(level), subtitle = LowBattery.SUBTITLE, accent = Brand.WARN)
+                    } else if (LowBattery.shouldShow(level, charging, lowShownAt, now)) {
+                        lowShownAt = now
+                        lowUntil = now + LowBattery.SHOW_MS
+                        spec = BannerSpec(key = "battery", title = LowBattery.title(level), subtitle = LowBattery.SUBTITLE, accent = Brand.WARN)
+                    }
+                }
+                ov.showBanner(spec)
+            }
+            delay(1_000)
+        }
+    }
+
+    private fun batteryState(): Pair<Int, Boolean> {
+        val i = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return -1 to true
+        val level = i.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
+        val scale = i.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100)
+        val status = i.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
+        val charging = status == android.os.BatteryManager.BATTERY_STATUS_CHARGING || status == android.os.BatteryManager.BATTERY_STATUS_FULL
+        return (if (level < 0 || scale <= 0) -1 else level * 100 / scale) to charging
+    }
+
     /** Support-session expiry and the hidden corner-tap overlay. */
     private suspend fun housekeeping() {
         val g = graph
@@ -224,6 +356,8 @@ class AgentService : Service() {
         }
     }
 
+    private fun serverNow(store: company.moonlit.agent.util.AgentStore): Long = System.currentTimeMillis() + store.serverOffsetMs
+
     private fun screenOnOrCharging(): Boolean {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
@@ -231,6 +365,9 @@ class AgentService : Service() {
     }
 
     override fun onDestroy() {
+        netListener?.let { graph.network.removeListener(it) }
+        packageReceiver?.let { runCatching { unregisterReceiver(it) } }
+        LiveState.onStart = null
         overlay?.hide()
         scope.cancel()
         super.onDestroy()

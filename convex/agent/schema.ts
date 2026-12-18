@@ -30,6 +30,10 @@ export const agentTables = {
     pinRev: v.optional(v.number()),
     // Last time agent.deviceInfo.view was audited for this device (at most one entry per 10 minutes).
     deviceInfoViewedAt: v.optional(v.number()),
+    // Live mode (docs/AGENT.md section 5): until this time the agent polls every 2 s and heartbeats every 10 s.
+    liveUntil: v.optional(v.number()),
+    // Last time mdm.live.start was audited for this device (at most one entry per 10 minutes).
+    liveAuditedAt: v.optional(v.number()),
   })
     .index("by_device", ["deviceId"])
     .index("by_thumbprint", ["thumbprint"]),
@@ -101,6 +105,24 @@ export const agentTables = {
     updatedBySub: v.string(),
     updatedAt: v.number(),
   }).index("by_key", ["key"]),
+
+  // "Contact Moonlit" requests from the tablet (POST /agent/v1/help).
+  deviceHelpRequests: defineTable({
+    deviceId: v.id("devices"),
+    agentDeviceId: v.id("agentDevices"),
+    category: v.union(v.literal("device"), v.literal("app"), v.literal("network"), v.literal("other")),
+    message: v.optional(v.string()),
+    contactName: v.optional(v.string()),
+    contactPhone: v.optional(v.string()),
+    status: v.union(v.literal("open"), v.literal("resolved")),
+    createdAt: v.number(),
+    resolvedAt: v.optional(v.number()),
+    resolvedBySub: v.optional(v.string()),
+    resolvedByName: v.optional(v.string()),
+    resolveNote: v.optional(v.string()),
+  })
+    .index("by_status", ["status"])
+    .index("by_device", ["deviceId"]),
 
   apiKeys: defineTable({
     name: v.string(),

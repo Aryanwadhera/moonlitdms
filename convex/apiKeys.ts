@@ -20,6 +20,7 @@ const EXT_OP_SCOPES: Record<string, (typeof API_KEY_SCOPES)[number]> = {
   "reports.summary": "devices:read",
   "reports.expiring": "devices:read",
   "mdm.snapshot.get": "telemetry:read",
+  "mdm.live.start": "commands:safe",
   "devices.create": "inventory:write",
   "devices.update": "inventory:write",
 };
@@ -45,6 +46,8 @@ export const EXT_DEVICE_PATCH_FIELDS = new Set([
   "assigneeSub",
   "assigneeName",
   "assigneeTeam",
+  "clientId",
+  "clientName",
   "purpose",
   "purposeNote",
   "notes",

@@ -204,7 +204,7 @@ class PanelAvailabilityTest {
     fun exitKioskNeedsACodeOnlyWhenOneExists() {
         assertTrue(HomeRouter.exitNeedsCode(true))
         assertFalse(HomeRouter.exitNeedsCode(false))
-        assertEquals("No exit code set for this tablet. Ask your Moonlit admin to add a store exit code in MyMoonlit.", HomeRouter.NO_CODE_MESSAGE)
+        assertEquals("No unlock code set for this tablet. Ask your Moonlit admin to add a store unlock code in MyMoonlit.", HomeRouter.NO_CODE_MESSAGE)
     }
 
     @Test

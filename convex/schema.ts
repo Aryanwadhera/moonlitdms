@@ -41,6 +41,9 @@ export default defineSchema({
     assigneeSub: v.optional(v.string()),
     assigneeName: v.optional(v.string()), // display snapshot
     assigneeTeam: v.optional(v.string()),
+    // MyMoonlit client this device is assigned to (client id, <= 64 alphanumerics) and a display snapshot of its name.
+    clientId: v.optional(v.string()),
+    clientName: v.optional(v.string()),
     purpose: vDevicePurpose,
     purposeNote: v.optional(v.string()),
 
@@ -79,6 +82,7 @@ export default defineSchema({
     .index("by_status", ["status"])
     .index("by_location", ["locationId"])
     .index("by_assignee", ["assigneeSub"])
+    .index("by_client", ["clientId"])
     .index("by_mdm_device", ["mdmDeviceName"])
     .index("by_passport_store_device", ["passportStoreDeviceId"])
     .index("by_warranty_end", ["warrantyEnd"]),
@@ -99,6 +103,20 @@ export default defineSchema({
           id: v.string(),
           label: v.string(),
           pin: v.object({ alg: v.string(), iterations: v.number(), salt: v.string(), hash: v.string() }),
+          createdAt: v.number(),
+          createdBySub: v.string(),
+        }),
+      ),
+    ),
+    // Store Wi-Fi (docs/AGENT.md section 7): max 5. Passwords are sealed; only the device policy response opens them.
+    wifiNetworks: v.optional(
+      v.array(
+        v.object({
+          id: v.string(),
+          ssid: v.string(),
+          security: v.union(v.literal("open"), v.literal("wpa2"), v.literal("wpa3")),
+          hidden: v.boolean(),
+          password: v.optional(vSealed),
           createdAt: v.number(),
           createdBySub: v.string(),
         }),
