@@ -35,6 +35,13 @@ class KioskMonitor(private val ctx: Context, private val store: AgentStore) {
             .put("lastForegroundAt", store.lastKioskForegroundAt)
     }
 
+    /** Same inference as the `kiosk.foreground` telemetry, without recording anything. */
+    fun isForeground(pkg: String?): Boolean {
+        if (pkg == null) return false
+        val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        return foreground(pkg, am.lockTaskModeState != ActivityManager.LOCK_TASK_MODE_NONE)
+    }
+
     private fun foreground(pkg: String?, inLock: Boolean): Boolean {
         if (pkg == null) return false
         usageForeground(pkg)?.let { return it }

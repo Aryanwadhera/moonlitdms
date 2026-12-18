@@ -19,6 +19,17 @@ object Connectivity {
         else -> ConnState.NO_INTERNET
     }
 
+    /** Telemetry `network.state`: like [classify], but a network behind a captive portal reports "captive". */
+    fun wireState(hasNetwork: Boolean, hasInternet: Boolean, validated: Boolean, captive: Boolean): String =
+        if (hasNetwork && captive) "captive" else classify(hasNetwork, hasInternet, validated, captive).wire
+
+    /** Telemetry `network.weak`: Wi-Fi signal level 0 or 1 on a 0..4 scale (Android's -100..-55 dBm range split in 4 steps). */
+    fun weakWifi(rssi: Int?): Boolean {
+        if (rssi == null) return false
+        val level = ((rssi + 100) * 4 / 45).coerceIn(0, 4)
+        return level <= 1
+    }
+
     /** The banner only appears after the problem lasted this long. */
     const val BANNER_DELAY_MS = 10_000L
     const val BACK_ONLINE_MS = 3_000L

@@ -175,6 +175,10 @@ class SyncEngine(private val ctx: Context) {
         // Store Wi-Fi networks and the support contact ride along. Passwords go straight into the system config.
         store.supportEmail = fetched.supportEmail
         store.supportPhone = fetched.supportPhone
+        // Identity for the Passport managed config (the register response only gives the id on a fresh enrollment).
+        fetched.deviceId?.let { store.moonlitDeviceId = it }
+        fetched.deviceAssetTag?.let { store.assetTag = it }
+        fetched.deviceSerial?.let { store.deviceSerial = it }
         g.wifi.apply(WifiLogic.parse(fetched.wifiNetworks))
         val json = fetched.policy
         // The support PIN verifier rides along with the policy. No supportPin (or an unusable one) disables the support exit.
@@ -184,6 +188,8 @@ class SyncEngine(private val ctx: Context) {
         store.kioskAppJson = fetched.kioskApp?.toJson()?.toString()
         val newPolicy = Policy.parse(json)
         val old = g.policy()
+        // Writes only when the values changed (hash), so this is cheap on every sync.
+        runCatching { g.passportConfig.apply(newPolicy) }
         if (!force && version == store.policyVersionApplied && store.policyVersion == version) return@withLock newPolicy
         store.policyJson = json.toString()
         store.policyVersion = version
@@ -242,6 +248,8 @@ class SyncEngine(private val ctx: Context) {
         result.getOrElse { throw it }
         store.catalogPackages = store.catalogPackages + release.packageName
         KioskSetup.status = SetupStatus.WaitingCatalog
+        // The app is there now: write its managed config again (an install can reset application restrictions).
+        runCatching { g.passportConfig.apply(g.policy(), force = true) }
         // A new or updated kiosk app: send Home straight to it (not to the Device panel).
         runCatching { ctx.startActivity(HomeActivity.relaunchIntent(ctx)) }
         true

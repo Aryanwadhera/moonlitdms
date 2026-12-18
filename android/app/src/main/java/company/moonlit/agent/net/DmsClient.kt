@@ -49,6 +49,10 @@ data class PolicyFetch(
     val wifiNetworks: org.json.JSONArray? = null,
     val supportEmail: String? = null,
     val supportPhone: String? = null,
+    /** `device` from the policy response (agent >= 1.4.1): the MyMoonlit device id, asset tag and serial. */
+    val deviceId: String? = null,
+    val deviceAssetTag: String? = null,
+    val deviceSerial: String? = null,
 )
 data class HeartbeatResult(val policyVersion: Long?, val commands: List<Command>, val kioskAppVersionCode: Long? = null, val liveUntil: Long? = null)
 data class CommandsResult(val commands: List<Command>, val liveUntil: Long?)
@@ -135,6 +139,9 @@ class DmsClient(
             wifiNetworks = json.optJSONArray("wifiNetworks"),
             supportEmail = support?.optString("email")?.trim()?.ifEmpty { null },
             supportPhone = support?.optString("phone")?.trim()?.ifEmpty { null },
+            deviceId = json.optJSONObject("device")?.optString("id")?.trim()?.ifEmpty { null },
+            deviceAssetTag = json.optJSONObject("device")?.optString("assetTag")?.trim()?.ifEmpty { null },
+            deviceSerial = json.optJSONObject("device")?.optString("serial")?.trim()?.ifEmpty { null },
         )
     }
 
