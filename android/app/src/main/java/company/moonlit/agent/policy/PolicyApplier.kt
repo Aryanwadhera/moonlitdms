@@ -80,8 +80,22 @@ class PolicyApplier(private val ctx: Context, private val store: AgentStore) {
         step("self_permissions") { d.grantSelfPermissions() }
         step("location") { if (policy.reportLocation && android.os.Build.VERSION.SDK_INT >= 30) dpm.setLocationEnabled(admin, true) }
 
+        // Cosmetic: a wallpaper problem must never keep the policy "unapplied" (it would refetch every few minutes).
+        try {
+            applyWallpaper(policy, version)
+        } catch (t: Throwable) {
+            store.recordError("policy.wallpaper")
+        }
+
         if (errors.isEmpty()) store.policyVersionApplied = version
         return Report(errors)
+    }
+
+    /** Sets the generated Moonlit wallpaper once per policy version. */
+    private fun applyWallpaper(policy: Policy, version: Long) {
+        if (!WallpaperLayout.shouldApply(policy.moonlitWallpaper, store.wallpaperAppliedVersion, version)) return
+        MoonlitWallpaper.set(ctx)
+        store.wallpaperAppliedVersion = version
     }
 
     /** Number of installs in flight; while above zero the install UI packages are on the lock-task allowlist. */
@@ -185,5 +199,11 @@ class PolicyApplier(private val ctx: Context, private val store: AgentStore) {
         runCatching { dpm.clearPackagePersistentPreferredActivities(admin, ctx.packageName) }
         runCatching { dpm.setUninstallBlocked(admin, ctx.packageName, false) }
         runCatching { dpm.setLockTaskPackages(admin, emptyArray()) }
+        // Give back every app this agent suspended (only those).
+        runCatching {
+            val mine = store.suspendedPackages
+            if (mine.isNotEmpty()) dpm.setPackagesSuspended(admin, mine.toTypedArray(), false)
+            store.suspendedPackages = emptySet()
+        }
     }
 }

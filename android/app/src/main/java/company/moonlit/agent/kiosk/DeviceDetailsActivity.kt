@@ -54,7 +54,7 @@ class DeviceDetailsActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (!SupportSession.isActive(this)) {
+        if (!Kiosk.unlockedNow(this)) {
             finish()
             return
         }
@@ -67,6 +67,10 @@ class DeviceDetailsActivity : AppCompatActivity() {
         header.addView(refresh, LinearLayout.LayoutParams(Brand.dp(this, 120), Brand.dp(this, 48)).apply { rightMargin = Brand.dp(this@DeviceDetailsActivity, 8) })
         header.addView(Brand.button(this, "Back") { finish() }, LinearLayout.LayoutParams(Brand.dp(this, 100), Brand.dp(this, 48)))
         page.addView(header, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        page.addView(
+            Brand.button(this, "Contact Moonlit") { startActivity(Intent(this, HelpActivity::class.java)) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Brand.dp(this, 52)).apply { topMargin = Brand.dp(this@DeviceDetailsActivity, 12) },
+        )
         content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         page.addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Brand.dp(this@DeviceDetailsActivity, 16) })
         live = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -101,7 +105,7 @@ class DeviceDetailsActivity : AppCompatActivity() {
     /** False (and the screen closes) once the unlocked session is over. Also makes sure an expired session relocks. */
     private fun stillUnlocked(): Boolean {
         runCatching { SupportSession.reconcile(this, relaunch = false) }
-        if (SupportSession.isActive(this)) return true
+        if (Kiosk.unlockedNow(this)) return true
         if (!isFinishing) {
             finish()
             runCatching { startActivity(HomeActivity.relaunchIntent(this)) }

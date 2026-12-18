@@ -305,6 +305,26 @@ sends full policy numbers, ICCIDs or IMEIs, money, notes or files, so none can b
 no-code Device panel; it checks the session every second and, once the session ends, closes itself and sends HOME to relock.
 Calendar dates are shown as the stored UTC day. Formatting is unit-tested in `DeviceDetailsTest`.
 
+## Agent 1.4.0: Store Lock, app lockdown, connectivity, live mode, Contact Moonlit
+
+- **Naming:** the lock is "Store Lock"; staff press **Unlock** and enter a store unlock code ("Unlock this device", "Enter a store unlock code"). Internal identifiers keep their old names.
+- **App lockdown** (`policy.apps`, `policy/AppLockdown.kt`, `AppLockdownRunner.kt`): with `mode: "allowlist"` every launchable app outside
+  `allow` + catalog apps + the agent + the kiosk + Settings + the default keyboard is **suspended** (so the Play Store is suspended, not hidden).
+  The agent tracks what it suspended (`suspendedPackages`) and only ever unsuspends those. `removeUnlisted` silently uninstalls non-system
+  (no FLAG_SYSTEM / FLAG_UPDATED_SYSTEM_APP) apps outside the set. It re-runs on policy apply, on `PACKAGE_ADDED` (a receiver in the service)
+  and on every app-check cycle. The unlocked app grid shows only allowed, non-suspended apps.
+- **No `kiosk` in the policy (demo profile):** Home is the permanent app grid (`HomeRoute.OPEN_HOME`), there is no lock task and nothing to install.
+- **Moonlit wallpaper** (`policy.moonlitWallpaper`): solid #111111 plus `boot_logo.png` at 40% width on home and lock, once per policy version.
+- **Connectivity** (`net/NetworkMonitor.kt`): online (validated) / no_internet / offline. After 10 s not online, a Moonlit banner shows over the kiosk
+  (in `CornerOverlay`) with "Wi-Fi" (the agent's own `WifiPanelActivity`) and "Try again"; "Back online" shows for 3 s. Setup has "Check now" and
+  a "Wi-Fi" button. Pushed `wifiNetworks` are added with `WifiManager` (only networks the agent created are updated or removed; passwords are never stored).
+- **Live mode** (`sync/LiveMode.kt`): `liveUntil` from heartbeat/commands responses; while live, poll every 2 s and heartbeat every 10 s, screen on or off.
+- **Contact Moonlit** (`kiosk/HelpActivity.kt`, `help/HelpLogic.kt`): `POST /agent/v1/help`; queued in the Store when offline (max 3) and sent after the next good heartbeat.
+- **Notices:** every banner and notice uses `Brand.cardBackground` (dark #111111 card, #1AA2F8 accent; red accent for warnings). Quicksand is not bundled as a font resource, so the system sans is used. A low-battery banner (15% or less, not charging) shows once per 15 minutes.
+
+Not verified on hardware: suspension of the Play Store, silent uninstall, `WifiManager.addNetwork` under `no_config_wifi`, `WallpaperManager.setBitmap`
+under `no_set_wallpaper`, banner windows over a locked kiosk, and the Wi-Fi panel inside lock task.
+
 ## Known gaps and things not verified without hardware
 
 - Nothing has been run on a device. All Android-framework behavior below is written from the API docs only.

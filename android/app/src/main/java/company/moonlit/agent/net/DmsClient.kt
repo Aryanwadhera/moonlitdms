@@ -22,6 +22,9 @@ import java.util.concurrent.TimeUnit
 
 open class DmsException(val httpCode: Int, message: String) : IOException(message)
 
+/** 429 RATE_LIMITED, e.g. more than 5 help requests per hour. */
+class RateLimitedException(message: String) : DmsException(429, message)
+
 /**
  * 401 from an authenticated call. Only `error.code == "AGENT_REVOKED"` means the server revoked, released or retired
  * this agent; every other 401 (UNAUTHENTICATED, clock skew, a middlebox) is transient.
@@ -36,8 +39,20 @@ class UnauthorizedException(message: String, val code: String? = null) : DmsExce
 
 data class RegisterResult(val agentDeviceId: String, val deviceId: String?, val assetTag: String?, val deviceName: String?, val pollSeconds: Int, val heartbeatSeconds: Int)
 /** `GET /agent/v1/policy`: the policy plus the support PIN verifier (absent means the support exit is disabled). */
-data class PolicyFetch(val version: Long, val policy: JSONObject, val supportPin: JSONObject?, val kioskApp: KioskApp? = null, val supportPins: org.json.JSONArray? = null)
-data class HeartbeatResult(val policyVersion: Long?, val commands: List<Command>, val kioskAppVersionCode: Long? = null)
+data class PolicyFetch(
+    val version: Long,
+    val policy: JSONObject,
+    val supportPin: JSONObject?,
+    val kioskApp: KioskApp? = null,
+    val supportPins: org.json.JSONArray? = null,
+    /** `wifiNetworks` from the policy response; null when the server did not send the field. Contains passwords: never store or log. */
+    val wifiNetworks: org.json.JSONArray? = null,
+    val supportEmail: String? = null,
+    val supportPhone: String? = null,
+)
+data class HeartbeatResult(val policyVersion: Long?, val commands: List<Command>, val kioskAppVersionCode: Long? = null, val liveUntil: Long? = null)
+data class CommandsResult(val commands: List<Command>, val liveUntil: Long?)
+data class HelpResult(val id: String?, val serverTime: Long?)
 data class AppRelease(val url: String, val sha256: String, val versionCode: Long, val packageName: String, val signingCertSha256: String)
 
 class DmsClient(
@@ -77,11 +92,26 @@ class DmsClient(
             policyVersion = if (json.has("policyVersion")) json.optLong("policyVersion") else null,
             commands = Command.parseList(json.optJSONArray("commands")),
             kioskAppVersionCode = json.optLong("kioskAppVersionCode", 0).takeIf { it > 0 },
+            liveUntil = json.optLong("liveUntil", 0).takeIf { it > 0 },
         )
     }
 
-    suspend fun commands(): List<Command> =
-        Command.parseList(signedGet("/agent/v1/commands").optJSONArray("commands"))
+    suspend fun commands(): List<Command> = commandsWithLive().commands
+
+    suspend fun commandsWithLive(): CommandsResult {
+        val json = signedGet("/agent/v1/commands")
+        return CommandsResult(Command.parseList(json.optJSONArray("commands")), json.optLong("liveUntil", 0).takeIf { it > 0 })
+    }
+
+    /** `POST /agent/v1/help`. Throws [RateLimitedException] on 429; an IOException that is not a [DmsException] means offline. */
+    suspend fun help(category: String, message: String?, contactName: String?, contactPhone: String?): HelpResult {
+        val b = JSONObject().put("category", category)
+        message?.let { b.put("message", it) }
+        contactName?.let { b.put("contactName", it) }
+        contactPhone?.let { b.put("contactPhone", it) }
+        val json = signedPost("/agent/v1/help", b)
+        return HelpResult(json.optString("id").ifEmpty { null }, json.optLong("serverTime", 0).takeIf { it > 0 })
+    }
 
     override suspend fun ack(id: String, status: String, result: JSONObject?, error: String?): AckResult = try {
         val b = JSONObject().put("id", id).put("status", status)
@@ -99,7 +129,13 @@ class DmsClient(
         val json = signedGet("/agent/v1/policy")
         val policy = json.optJSONObject("policy") ?: JSONObject()
         val kioskApp = KioskApp.parse(json.optJSONObject("kioskApp") ?: policy.optJSONObject("kioskApp"))
-        return PolicyFetch(json.optLong("version", 0), policy, json.optJSONObject("supportPin"), kioskApp, json.optJSONArray("supportPins"))
+        val support = json.optJSONObject("support")
+        return PolicyFetch(
+            json.optLong("version", 0), policy, json.optJSONObject("supportPin"), kioskApp, json.optJSONArray("supportPins"),
+            wifiNetworks = json.optJSONArray("wifiNetworks"),
+            supportEmail = support?.optString("email")?.trim()?.ifEmpty { null },
+            supportPhone = support?.optString("phone")?.trim()?.ifEmpty { null },
+        )
     }
 
     /** `GET /agent/v1/device-info`: the read-only details store staff see while the tablet is unlocked. */
@@ -204,6 +240,7 @@ class DmsClient(
                     if (authenticated && resp.isSuccessful) persistOffset()
                 }
             }
+            if (resp.code == 429) throw RateLimitedException(errorMessage(parsed) ?: "rate limited")
             if (resp.code == 401) throw UnauthorizedException(errorMessage(parsed) ?: "unauthorized", errorCode(parsed))
             if (!resp.isSuccessful) throw DmsException(resp.code, errorMessage(parsed) ?: "HTTP ${resp.code}")
             root ?: JSONObject()

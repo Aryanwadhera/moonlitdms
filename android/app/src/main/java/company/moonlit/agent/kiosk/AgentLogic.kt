@@ -48,7 +48,7 @@ object Notices {
         "uninstall_app" to "Remove app",
         "policy_change" to "Policy update",
         "reset_unlock_pin" to "Staff PIN reset",
-        "support_session" to "Support mode",
+        "support_session" to "Unlocked",
         "release" to "Release this tablet",
         "lock" to "Lock",
         "start_lost_mode" to "Lost mode",
@@ -185,9 +185,9 @@ object SupportTiming {
         return f.format(java.util.Date(untilMs))
     }
 
-    /** "Kiosk unlocked by <label> — relocks at HH:MM". */
+    /** "Unlocked by <label> — relocks at HH:MM". */
     fun unlockedText(label: String, untilMs: Long, tz: java.util.TimeZone = java.util.TimeZone.getDefault()): String =
-        "Kiosk unlocked by $label \u2014 relocks at ${relockClock(untilMs, tz)}"
+        "Unlocked by $label \u2014 relocks at ${relockClock(untilMs, tz)}"
 
     /** Telemetry `supportSession { startedAt, until, by, codeId?, codeLabel? }`; `by` is "pin" or "remote". */
     fun telemetry(startedAt: Long, until: Long, by: String, codeId: String? = null, codeLabel: String? = null): JSONObject {
@@ -237,16 +237,24 @@ object Relock {
 data class AppEntry(val pkg: String, val label: String)
 
 object AppGrid {
-    /** Launchable apps for the grid: one per package, the agent itself left out, sorted by label (case-insensitive). */
-    fun select(entries: List<AppEntry>, ownPackage: String): List<AppEntry> =
-        entries.filter { it.pkg != ownPackage && it.pkg.isNotBlank() }
+    /**
+     * Launchable apps for the grid: one per package, the agent itself left out, sorted by label (case-insensitive).
+     * Suspended apps never show. With [allowedOnly] (an `apps` allowlist is in force) only those packages show.
+     */
+    fun select(
+        entries: List<AppEntry>,
+        ownPackage: String,
+        isSuspended: (String) -> Boolean = { false },
+        allowedOnly: Set<String>? = null,
+    ): List<AppEntry> =
+        entries.filter { it.pkg != ownPackage && it.pkg.isNotBlank() && !isSuspended(it.pkg) && (allowedOnly == null || it.pkg in allowedOnly) }
             .map { it.copy(label = it.label.ifBlank { it.pkg }) }
             .distinctBy { it.pkg }
             .sortedWith(compareBy({ it.label.lowercase() }, { it.pkg }))
 }
 
 /** What the Home screen should show. */
-enum class HomeRoute { LOST, NOT_ENROLLED, SETUP, SUPPORT, PANEL, LAUNCH_KIOSK }
+enum class HomeRoute { LOST, NOT_ENROLLED, SETUP, SUPPORT, OPEN_HOME, PANEL, LAUNCH_KIOSK }
 
 object HomeRouter {
     /** A kiosk that exited sooner than this after launch is treated as a crash/exit, not a Home press. */
@@ -267,10 +275,13 @@ object HomeRouter {
         panelOpen: Boolean,
         kioskLaunchedAt: Long,
         nowMs: Long,
+        openHome: Boolean = false,
     ): HomeRoute = when {
         lost -> HomeRoute.LOST
         !enrolled -> HomeRoute.NOT_ENROLLED
-        // Unlocked mode wins over Setup: with no kiosk app installed yet, an "Exit kiosk" or remote support_session must
+        // A policy without a kiosk (the demo profile): the app grid is Home for good, with no lock task.
+        openHome -> HomeRoute.OPEN_HOME
+        // Unlocked mode wins over Setup: with no kiosk app installed yet, an "Unlock" or remote support_session must
         // show the unlocked grid and never be bounced back to the Setup screen (which re-enters lock task).
         supportActive -> HomeRoute.SUPPORT
         // Without the kiosk app, the Device panel is reachable from the Setup screen's "Device info" button.
@@ -281,7 +292,7 @@ object HomeRouter {
         else -> HomeRoute.LAUNCH_KIOSK
     }
 
-    /** "Exit kiosk" asks for a code when at least one exists; otherwise the panel says how to get one. */
+    /** "Unlock" asks for a code when at least one exists; otherwise the panel says how to get one. */
     fun exitNeedsCode(codesPresent: Boolean): Boolean = codesPresent
 
     const val NO_CODE_MESSAGE = SupportCodes.NO_CODE_MESSAGE

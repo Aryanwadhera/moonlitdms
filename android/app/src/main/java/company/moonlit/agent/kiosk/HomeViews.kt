@@ -11,6 +11,8 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import company.moonlit.agent.graph
+import company.moonlit.agent.policy.AppLockdownRunner
 
 /** Shared look for the screens the agent draws itself: #111111, the Moonlit dot, the system sans. */
 internal object Brand {
@@ -20,6 +22,15 @@ internal object Brand {
     val SANS: Typeface = Typeface.create("sans-serif", Typeface.NORMAL)
     val SANS_LIGHT: Typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
     val SANS_MEDIUM: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+
+    val WARN: Int = Color.parseColor("#E5484D")
+
+    /** The one Moonlit look for every agent notice, banner and toast: a #111111 card with a thin accent outline. */
+    fun cardBackground(ctx: Context, accent: Int = DOT, alpha: Int = 245): GradientDrawable = GradientDrawable().apply {
+        cornerRadius = dp(ctx, 18).toFloat()
+        setColor(Color.argb(alpha, 17, 17, 17))
+        setStroke(dp(ctx, 2), accent)
+    }
 
     fun dp(ctx: Context, v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
 
@@ -78,13 +89,16 @@ internal object Brand {
 
 /**
  * "Setting up your Moonlit Device" with live install status, a retry button after a failure, the same support entry
- * points as the Device panel (Exit kiosk, Device info) and a compact device block.
+ * points as the Device panel (Unlock, Device info), a connectivity check and Contact Moonlit and a compact device block.
  */
 internal class SetupView(
     private val ctx: Context,
     private val onRetry: () -> Unit,
-    private val onExitKiosk: () -> Unit,
+    private val onUnlock: () -> Unit,
     private val onDeviceInfo: () -> Unit,
+    private val onCheckNow: () -> Unit,
+    private val onWifi: () -> Unit,
+    private val onHelp: () -> Unit,
 ) {
     private val title = Brand.text(ctx, KioskSetup.TITLE, 30f, face = Brand.SANS_LIGHT)
     private val message = Brand.text(ctx, "", 16f, Brand.MUTED)
@@ -101,10 +115,15 @@ internal class SetupView(
         col.addView(title)
         col.addView(status, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Brand.dp(ctx, 12) })
         col.addView(retry, LinearLayout.LayoutParams(Brand.dp(ctx, 220), Brand.dp(ctx, 52)).apply { topMargin = Brand.dp(ctx, 20) })
+        val checkRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        checkRow.addView(Brand.button(ctx, "Check now") { onCheckNow() }, LinearLayout.LayoutParams(0, Brand.dp(ctx, 56), 1f).apply { rightMargin = Brand.dp(ctx, 8) })
+        checkRow.addView(Brand.button(ctx, "Wi-Fi") { onWifi() }, LinearLayout.LayoutParams(0, Brand.dp(ctx, 56), 1f).apply { leftMargin = Brand.dp(ctx, 8) })
+        col.addView(checkRow, LinearLayout.LayoutParams(Brand.dp(ctx, 420), ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Brand.dp(ctx, 20) })
         val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(Brand.button(ctx, "Exit kiosk") { onExitKiosk() }, LinearLayout.LayoutParams(0, Brand.dp(ctx, 56), 1f).apply { rightMargin = Brand.dp(ctx, 8) })
+        row.addView(Brand.button(ctx, "Unlock") { onUnlock() }, LinearLayout.LayoutParams(0, Brand.dp(ctx, 56), 1f).apply { rightMargin = Brand.dp(ctx, 8) })
         row.addView(Brand.button(ctx, "Device info") { onDeviceInfo() }, LinearLayout.LayoutParams(0, Brand.dp(ctx, 56), 1f).apply { leftMargin = Brand.dp(ctx, 8) })
-        col.addView(row, LinearLayout.LayoutParams(Brand.dp(ctx, 420), ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Brand.dp(ctx, 28) })
+        col.addView(row, LinearLayout.LayoutParams(Brand.dp(ctx, 420), ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Brand.dp(ctx, 12) })
+        col.addView(Brand.button(ctx, "Contact Moonlit") { onHelp() }, LinearLayout.LayoutParams(Brand.dp(ctx, 420), Brand.dp(ctx, 56)).apply { topMargin = Brand.dp(ctx, 12) })
         col.addView(message, LinearLayout.LayoutParams(Brand.dp(ctx, 420), ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Brand.dp(ctx, 12) })
         col.addView(info, LinearLayout.LayoutParams(Brand.dp(ctx, 520), ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Brand.dp(ctx, 36) })
         view = Brand.scroll(ctx, col)
@@ -116,7 +135,9 @@ internal class SetupView(
 
     fun render(nowMs: Long) {
         val s = KioskSetup.status
-        status.text = KioskSetup.describe(s, nowMs)
+        val net = ctx.graph.network.snapshot()
+        // The connectivity line is always shown while not online, so a stuck install is never a mystery.
+        status.text = KioskSetup.describe(s, nowMs) + if (net.state == company.moonlit.agent.net.ConnState.ONLINE) "" else "\n" + company.moonlit.agent.net.Connectivity.describe(net.state, net.ssid)
         retry.visibility = if (s is SetupStatus.Failed) View.VISIBLE else View.GONE
         if (nowMs - infoAt > 5_000) {
             infoAt = nowMs
@@ -132,6 +153,7 @@ internal class PanelView(
     private val onBack: () -> Unit,
     private val onSync: () -> Unit,
     private val onStaffExit: () -> Unit,
+    private val onHelp: () -> Unit,
 ) {
     private val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
     private val message = Brand.text(ctx, "", 16f, Brand.MUTED)
@@ -148,8 +170,9 @@ internal class PanelView(
         col.addView(back, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Brand.dp(ctx, 88)).apply { topMargin = Brand.dp(ctx, 28) })
         val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
         row.addView(Brand.button(ctx, "Sync now") { onSync() }, LinearLayout.LayoutParams(0, Brand.dp(ctx, 56), 1f).apply { rightMargin = Brand.dp(ctx, 8) })
-        row.addView(Brand.button(ctx, "Exit kiosk") { onStaffExit() }, LinearLayout.LayoutParams(0, Brand.dp(ctx, 56), 1f).apply { leftMargin = Brand.dp(ctx, 8) })
+        row.addView(Brand.button(ctx, "Unlock") { onStaffExit() }, LinearLayout.LayoutParams(0, Brand.dp(ctx, 56), 1f).apply { leftMargin = Brand.dp(ctx, 8) })
         col.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Brand.dp(ctx, 16) })
+        col.addView(Brand.button(ctx, "Contact Moonlit") { onHelp() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Brand.dp(ctx, 56)).apply { topMargin = Brand.dp(ctx, 12) })
         col.addView(message, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Brand.dp(ctx, 16) })
         view = Brand.scroll(ctx, col)
     }
@@ -185,13 +208,14 @@ internal class SupportView(
     private val onLockNow: () -> Unit,
     private val onExtend: () -> Unit,
     private val onDeviceDetails: () -> Unit,
+    private val onHelp: () -> Unit,
 ) {
     private val banner = Brand.text(ctx, "", 24f, face = Brand.SANS_LIGHT)
     private val clock = Brand.text(ctx, "", 40f, face = Brand.SANS_LIGHT)
     private val note = Brand.text(ctx, "", 16f, Brand.MUTED)
     private val buttons = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
     private val grid = android.widget.GridLayout(ctx).apply { columnCount = COLUMNS }
-    private var wasRevoked: Boolean? = null
+    private var shownButtons: String? = null
     private var appsLoadedAt = 0L
     private var loading = false
     private val ui = android.os.Handler(android.os.Looper.getMainLooper())
@@ -216,11 +240,13 @@ internal class SupportView(
 
     fun render(remainingMs: Long, bannerText: String, nowMs: Long) {
         banner.text = bannerText
+        clock.visibility = View.VISIBLE
         clock.text = SupportTiming.clock(remainingMs)
         val r = revoked()
-        note.text = if (r) "Needs re-enrollment: the server no longer recognizes this agent. The kiosk keeps running with the last policy." else "Restrictions stay on. The tablet locks again when the timer ends."
-        if (wasRevoked != r) {
-            wasRevoked = r
+        note.text = if (r) "Needs re-enrollment: the server no longer recognizes this agent. Store Lock keeps running with the last policy." else "Restrictions stay on. The tablet locks again when the timer ends."
+        val key = "unlocked:$r"
+        if (shownButtons != key) {
+            shownButtons = key
             buttons.removeAllViews()
             addButton("Device details", primary = true) { onDeviceDetails() }
             addButton("Lock now", primary = true) { onLockNow() }
@@ -228,8 +254,29 @@ internal class SupportView(
             addButton("Settings") { onSettings() }
             addButton("Wi-Fi settings") { onWifi() }
             addButton("Sync now") { onSync() }
+            addButton("Contact Moonlit") { onHelp() }
             if (r) addButton("Re-enroll this device") { onReenroll() }
-            addButton("Return to kiosk") { onReturn() }
+            addButton("Back to Passport OS") { onReturn() }
+        }
+        if (!loading && nowMs - appsLoadedAt > APPS_REFRESH_MS) loadApps(nowMs)
+    }
+
+    /** The demo profile (no kiosk in the policy): the same grid as the permanent Home, with no timer and no lock buttons. */
+    fun renderOpen(nowMs: Long) {
+        banner.text = "Moonlit Device"
+        clock.visibility = View.GONE
+        val r = revoked()
+        note.text = if (r) "Needs re-enrollment: the server no longer recognizes this agent." else ""
+        val key = "open:$r"
+        if (shownButtons != key) {
+            shownButtons = key
+            buttons.removeAllViews()
+            addButton("Device details", primary = true) { onDeviceDetails() }
+            addButton("Settings") { onSettings() }
+            addButton("Wi-Fi settings") { onWifi() }
+            addButton("Sync now") { onSync() }
+            addButton("Contact Moonlit") { onHelp() }
+            if (r) addButton("Re-enroll this device") { onReenroll() }
         }
         if (!loading && nowMs - appsLoadedAt > APPS_REFRESH_MS) loadApps(nowMs)
     }
@@ -243,7 +290,15 @@ internal class SupportView(
             val q = android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_LAUNCHER)
             val infos = runCatching { pm.queryIntentActivities(q, 0) }.getOrDefault(emptyList())
             val entries = infos.map { AppEntry(it.activityInfo.packageName, it.loadLabel(pm).toString()) }
-            val picked = AppGrid.select(entries, ctx.packageName)
+            val g = ctx.graph
+            val policy = g.policy()
+            // Allowed, non-suspended apps only. With an allowlist in force, only the keep set shows at all.
+            val allowedOnly = if (policy?.apps?.isAllowlist == true) AppLockdownRunner.keepSet(ctx, g.store, policy) else null
+            val picked = AppGrid.select(
+                entries, ctx.packageName,
+                isSuspended = { pkg -> runCatching { g.dpm.isOwner && g.dpm.dpm.isPackageSuspended(g.dpm.admin, pkg) }.getOrDefault(false) },
+                allowedOnly = allowedOnly,
+            )
             val icons = picked.associate { e -> e.pkg to runCatching { pm.getApplicationIcon(e.pkg) }.getOrNull() }
             ui.post {
                 loading = false

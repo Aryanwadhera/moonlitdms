@@ -17,7 +17,9 @@ import company.moonlit.agent.kiosk.KioskSetup
 import company.moonlit.agent.kiosk.KioskUpdate
 import company.moonlit.agent.kiosk.SetupStatus
 import org.json.JSONObject
+import company.moonlit.agent.policy.AppLockdownRunner
 import company.moonlit.agent.policy.Policy
+import company.moonlit.agent.wifi.WifiLogic
 import company.moonlit.agent.setup.EnrollGate
 import company.moonlit.agent.setup.Enroller
 import company.moonlit.agent.telemetry.Collector
@@ -34,6 +36,7 @@ class SyncEngine(private val ctx: Context) {
     private val installer = AppInstaller(ctx)
     private val executor = DeviceCommandExecutor(ctx, this, installer)
     private val processor = CommandProcessor(ExecutedLog(store.kvStore), g.client, executor)
+    private val lockdown = AppLockdownRunner(ctx, store, installer)
 
     private val queue = Channel<Command>(Channel.UNLIMITED)
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
@@ -89,6 +92,9 @@ class SyncEngine(private val ctx: Context) {
         Installs.telemetry.markSent(install)
         if (pendingSupport != null && store.pendingSupportSession == pendingSupport) store.pendingSupportSession = null
         store.lastHeartbeatAt = System.currentTimeMillis()
+        LiveState.update(res.liveUntil, serverNow())
+        // Anything queued while offline goes out now that a heartbeat got through.
+        runCatching { g.help.flush() }
         if (!store.revoked) enqueue(res.commands)
         val v = res.policyVersion
         // A missing support PIN verifier also triggers a (rate-limited) policy refetch, e.g. right after an app update.
@@ -132,7 +138,17 @@ class SyncEngine(private val ctx: Context) {
 
     suspend fun poll() {
         if (store.revoked) return // revoked agents never fetch commands
-        enqueue(g.client.commands())
+        val r = g.client.commandsWithLive()
+        LiveState.update(r.liveUntil, serverNow())
+        enqueue(r.commands)
+    }
+
+    /** The tablet clock corrected by the offset learned from server responses; `liveUntil` is on the server clock. */
+    private fun serverNow(): Long = System.currentTimeMillis() + store.serverOffsetMs
+
+    /** Re-runs the app lockdown (a package was added, or the app-check cycle). Never throws. */
+    suspend fun enforceApps() {
+        runCatching { lockdown.run(g.policy()) }
     }
 
     private fun enqueue(cmds: List<Command>) {
@@ -156,6 +172,10 @@ class SyncEngine(private val ctx: Context) {
         lastPolicyAttempt = System.currentTimeMillis()
         val fetched = g.client.policy()
         val version = fetched.version
+        // Store Wi-Fi networks and the support contact ride along. Passwords go straight into the system config.
+        store.supportEmail = fetched.supportEmail
+        store.supportPhone = fetched.supportPhone
+        g.wifi.apply(WifiLogic.parse(fetched.wifiNetworks))
         val json = fetched.policy
         // The support PIN verifier rides along with the policy. No supportPin (or an unusable one) disables the support exit.
         // `supportPins` (device PIN plus store exit codes) wins; its absence falls back to the legacy single `supportPin`.
@@ -171,6 +191,7 @@ class SyncEngine(private val ctx: Context) {
         newPolicy.pollSeconds?.let { store.pollSeconds = it }
         g.applier.apply(newPolicy, version)
         store.catalogPackages = store.catalogPackages + listOfNotNull(newPolicy.kiosk?.pkg)
+        runCatching { lockdown.run(newPolicy) }
         if (old?.kiosk != newPolicy.kiosk) {
             ctx.startActivity(HomeActivity.relaunchIntent(ctx))
         }
@@ -188,6 +209,8 @@ class SyncEngine(private val ctx: Context) {
      * needed, false when still waiting for the catalog; throws on a failed fetch or install (the caller backs off).
      */
     suspend fun ensureKioskApp(): Boolean = kioskMutex.withLock {
+        // The demo profile has no kiosk in its policy: there is nothing to install and nothing to wait for.
+        if (g.policy()?.isOpenHome == true) return@withLock true
         var pkg = g.policy()?.kiosk?.pkg
         var action = if (pkg == null) KioskAction.WAIT_CATALOG else KioskUpdate.decide(installedVersion(pkg), KioskApp.parse(store.kioskAppJson), pkg)
         if (action == KioskAction.WAIT_CATALOG) {
@@ -201,6 +224,7 @@ class SyncEngine(private val ctx: Context) {
         val target = requireNotNull(KioskApp.parse(store.kioskAppJson))
         val release = g.client.appRelease(target.appId, target.versionCode)
         if (release.packageName != pkg) throw IllegalStateException("package name mismatch")
+        store.catalogPackages = store.catalogPackages + release.packageName
         KioskSetup.status = SetupStatus.Downloading(null)
         val result = installer.install(release, object : AppInstaller.Progress {
             override fun onDownload(pct: Int?) {
@@ -241,6 +265,7 @@ class SyncEngine(private val ctx: Context) {
                 store.recordError("app.required_failed")
             }
         }
+        runCatching { lockdown.run(policy) }
     }
 
     companion object {

@@ -5,7 +5,10 @@ import android.content.Context
 import company.moonlit.agent.admin.Dpm
 import company.moonlit.agent.identity.AgentAuth
 import company.moonlit.agent.identity.DeviceKey
+import company.moonlit.agent.help.HelpSender
 import company.moonlit.agent.net.DmsClient
+import company.moonlit.agent.net.NetworkMonitor
+import company.moonlit.agent.wifi.WifiApplier
 import company.moonlit.agent.policy.Policy
 import company.moonlit.agent.policy.PolicyApplier
 import company.moonlit.agent.util.AgentStore
@@ -18,6 +21,9 @@ class AgentGraph(val app: Context) {
     val client = DmsClient(store, auth, key)
     val dpm = Dpm(app)
     val applier = PolicyApplier(app, store)
+    val network = NetworkMonitor(app)
+    val wifi = WifiApplier(app, store)
+    val help = HelpSender(client, store)
 
     fun policy(): Policy? = store.policyJson?.let { runCatching { Policy.parse(it) }.getOrNull() }
 

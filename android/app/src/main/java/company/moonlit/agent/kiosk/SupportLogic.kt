@@ -114,7 +114,7 @@ object SupportCodes {
         return found
     }
 
-    const val NO_CODE_MESSAGE = "No exit code set for this tablet. Ask your Moonlit admin to add a store exit code in MyMoonlit."
+    const val NO_CODE_MESSAGE = "No unlock code set for this tablet. Ask your Moonlit admin to add a store unlock code in MyMoonlit."
 }
 
 /**

@@ -173,6 +173,39 @@ class AgentStore(private val kv: KvStore) {
         get() = jsonStrings(kv.getString("catalogPackages")).toSet()
         set(v) = kv.putString("catalogPackages", JSONArray(v.toList()).toString())
 
+    /** Packages this agent suspended for the `apps` allowlist. Only these are ever unsuspended. */
+    var suspendedPackages: Set<String>
+        get() = jsonStrings(kv.getString("suspendedPackages")).toSet()
+        set(v) = kv.putString("suspendedPackages", JSONArray(v.toList()).toString())
+
+    /** Policy version for which the Moonlit wallpaper was last set (-1: never). */
+    var wallpaperAppliedVersion: Long
+        get() = kv.getString("wallpaperAppliedVersion")?.toLongOrNull() ?: -1L
+        set(v) = kv.putString("wallpaperAppliedVersion", v.toString())
+
+    /** SSIDs of the Wi-Fi networks this agent added from the policy. Passwords are never stored here. */
+    var managedWifiSsids: Set<String>
+        get() = jsonStrings(kv.getString("managedWifiSsids")).toSet()
+        set(v) = kv.putString("managedWifiSsids", JSONArray(v.toList()).toString())
+
+    /** Pushed store networks `[{ssid, security, hidden}]` for the Wi-Fi panel. No passwords. */
+    var pushedWifiJson: String?
+        get() = kv.getString("pushedWifiJson")
+        set(v) = kv.putString("pushedWifiJson", v)
+
+    /** Support contact from `GET /agent/v1/policy` (`support`). */
+    var supportEmail: String?
+        get() = kv.getString("supportEmail")
+        set(v) = kv.putString("supportEmail", v)
+    var supportPhone: String?
+        get() = kv.getString("supportPhone")
+        set(v) = kv.putString("supportPhone", v)
+
+    /** Help requests waiting for a connection (max 3), raw JSON array. */
+    var helpQueueJson: String?
+        get() = kv.getString("helpQueueJson")
+        set(v) = kv.putString("helpQueueJson", v)
+
     /** Recent error codes: [{code, at}], newest last, capped. */
     fun recordError(code: String, at: Long = System.currentTimeMillis()) {
         val arr = runCatching { JSONArray(kv.getString("errors") ?: "[]") }.getOrDefault(JSONArray())
@@ -199,6 +232,7 @@ class AgentStore(private val kv: KvStore) {
             "policyVersion", "policyVersionApplied", "appliedRestrictions", "lostMode", "lostMessage", "lostPhone",
             "supportUntil", "catalogPackages", "errors", "revoked", "supportPinJson", "deviceName", "kioskAppJson",
             "supportStartedAt", "supportBy", "supportCodesJson", "supportCodeId", "supportCodeLabel", "supportMinutes", "supportBootId", "pendingSupportSession",
+            "suspendedPackages", "wallpaperAppliedVersion", "managedWifiSsids", "pushedWifiJson", "supportEmail", "supportPhone", "helpQueueJson",
         ).forEach { kv.putString(it, null) }
     }
 

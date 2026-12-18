@@ -20,6 +20,8 @@
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.SET_WALLPAPER" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission" />
 
     <uses-feature android:name="android.hardware.camera" android:required="false" />
@@ -28,6 +30,14 @@
     <uses-feature android:name="android.hardware.location" android:required="false" />
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
     <uses-feature android:name="android.hardware.wifi" android:required="false" />
+
+    <!-- Launchable apps, for the app lockdown and the unlocked app grid. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
 
     <application
         android:name=".MoonlitApp"
@@ -115,6 +125,16 @@
             android:launchMode="singleTask"
             android:taskAffinity=""
             android:theme="@style/Theme.Moonlit.Notice" />
+        <!-- Contact Moonlit form and the Wi-Fi panel: the agent's own screens, so they open inside lock task without an allowlist change. -->
+        <activity
+            android:name=".kiosk.HelpActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:windowSoftInputMode="adjustResize" />
+        <activity
+            android:name=".wifi.WifiPanelActivity"
+            android:exported="false"
+            android:excludeFromRecents="true" />
         <activity android:name=".kiosk.MessageActivity" android:exported="false" android:excludeFromRecents="true" />
         <activity
             android:name=".kiosk.LostActivity"

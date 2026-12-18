@@ -126,7 +126,7 @@ class UnlockDurationTest {
     fun bannerAndTelemetry() {
         val utc = TimeZone.getTimeZone("UTC")
         assertEquals("14:05", SupportTiming.relockClock(14L * 3_600_000 + 5 * min, utc))
-        assertEquals("Kiosk unlocked by Owner \u2014 relocks at 14:05", SupportTiming.unlockedText("Owner", 14L * 3_600_000 + 5 * min, utc))
+        assertEquals("Unlocked by Owner \u2014 relocks at 14:05", SupportTiming.unlockedText("Owner", 14L * 3_600_000 + 5 * min, utc))
         val j = SupportTiming.telemetry(1, 2, "pin", "c1", "Store manager")
         assertEquals("c1", j.getString("codeId"))
         assertEquals("Store manager", j.getString("codeLabel"))
