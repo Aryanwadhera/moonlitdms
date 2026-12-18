@@ -53,6 +53,8 @@ data class PolicyFetch(
     val deviceId: String? = null,
     val deviceAssetTag: String? = null,
     val deviceSerial: String? = null,
+    /** `fullUnlock` from the policy response (agent >= 1.5.0): present and true only for a demo unit with the flag on. */
+    val fullUnlock: Boolean = false,
 )
 data class HeartbeatResult(val policyVersion: Long?, val commands: List<Command>, val kioskAppVersionCode: Long? = null, val liveUntil: Long? = null)
 data class CommandsResult(val commands: List<Command>, val liveUntil: Long?)
@@ -142,6 +144,7 @@ class DmsClient(
             deviceId = json.optJSONObject("device")?.optString("id")?.trim()?.ifEmpty { null },
             deviceAssetTag = json.optJSONObject("device")?.optString("assetTag")?.trim()?.ifEmpty { null },
             deviceSerial = json.optJSONObject("device")?.optString("serial")?.trim()?.ifEmpty { null },
+            fullUnlock = json.optBoolean("fullUnlock", false),
         )
     }
 

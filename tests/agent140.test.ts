@@ -82,7 +82,7 @@ describe("seeds, migration and the demo default", () => {
     expect(() => validatePolicyBody(demo.body)).not.toThrow();
     // idempotent
     await t.mutation(internal.agent.policies.list, { actor: admin, args: {} });
-    expect(await t.run((ctx) => ctx.db.query("agentPolicies").collect())).toHaveLength(2);
+    expect(await t.run((ctx) => ctx.db.query("agentPolicies").collect())).toHaveLength(3);
   });
 
   it("migration only PROPOSES the change (awaiting approval), never edits the policy, and is idempotent", async () => {

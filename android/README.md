@@ -354,3 +354,7 @@ under `no_set_wallpaper`, banner windows over a locked kiosk, and the Wi-Fi pane
   registered device, are covered by JVM tests of the gate logic only.
 - Location in the background depends on the location permissions being granted by device-owner policy and on location
   being enabled on the device.
+- Agent 1.5.0 (Full unlock and the Moonlit switcher) has run on the JVM only (session, restriction, lockdown and switcher-list logic).
+  Not verified on hardware: the right-edge handle and panel as TYPE_APPLICATION_OVERLAY windows over Chrome, YouTube and Play, Google sign-in
+  once `no_modify_accounts` is lifted, Play installs once `no_install_apps` is lifted, unsuspending and re-suspending apps, and the
+  reboot-while-unlocked path (boot id compare) coming back locked.

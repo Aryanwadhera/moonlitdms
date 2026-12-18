@@ -65,7 +65,7 @@ export const vTelemetry = v.object({
   apps: v.optional(v.array(v.object({ package: v.string(), versionName: v.optional(v.string()), versionCode: v.optional(v.number()) }))),
   screenOn: v.optional(v.boolean()),
   install: v.optional(vInstall),
-  supportSession: v.optional(v.object({ startedAt: v.number(), until: v.number(), by: v.union(v.literal("pin"), v.literal("remote")), codeId: v.optional(v.string()), codeLabel: v.optional(v.string()) })),
+  supportSession: v.optional(v.object({ startedAt: v.number(), until: v.number(), by: v.union(v.literal("pin"), v.literal("remote")), codeId: v.optional(v.string()), codeLabel: v.optional(v.string()), full: v.optional(v.boolean()) })),
   location: v.optional(v.object({ lat: v.number(), lng: v.number(), accuracyM: v.optional(v.number()), at: v.optional(v.number()) })),
   agentVersion: v.optional(v.string()),
   policyVersionApplied: v.optional(v.number()),
@@ -182,7 +182,8 @@ export function normalizeTelemetry(raw: unknown): Telemetry {
     if (startedAt !== undefined && until !== undefined && (by === "pin" || by === "remote")) {
       const codeId = by === "pin" ? str(t.supportSession.codeId, 40) : undefined;
       const codeLabel = by === "pin" ? str(t.supportSession.codeLabel, 40) : undefined;
-      out.supportSession = { startedAt, until, by, ...(codeId ? { codeId } : {}), ...(codeLabel ? { codeLabel } : {}) };
+      const full = t.supportSession.full === true;
+      out.supportSession = { startedAt, until, by, ...(codeId ? { codeId } : {}), ...(codeLabel ? { codeLabel } : {}), ...(full ? { full: true } : {}) };
     }
   }
   if (isObj(t.location)) {

@@ -9,7 +9,9 @@ import android.content.pm.PackageManager
 import android.provider.Settings
 import company.moonlit.agent.admin.Dpm
 import company.moonlit.agent.kiosk.HomeActivity
+import company.moonlit.agent.kiosk.FullUnlockRestrictions
 import company.moonlit.agent.kiosk.Relock
+import company.moonlit.agent.kiosk.SessionLogic
 import company.moonlit.agent.util.AgentStore
 
 /** Lock-task allowlist rules. Pure, unit-tested. */
@@ -46,12 +48,18 @@ class PolicyApplier(private val ctx: Context, private val store: AgentStore) {
     }
 
     /** True while a support session is open: lock task is off and the status bar is usable. */
-    private fun supportActive(): Boolean = store.supportUntil > System.currentTimeMillis()
+    private fun supportActive(): Boolean = SessionLogic.unlocked(store.fullSession, store.supportUntil, System.currentTimeMillis())
 
-    /** Re-applies the parts of policy a support session changes: the lock-task allowlist and the status bar. */
+    /**
+     * Re-applies the parts of policy a session changes: the lock-task allowlist, the status bar and (full unlock lifts two,
+     * relock puts them back) the user restrictions. Every step is isolated.
+     */
     fun applySupportState(policy: Policy?) {
         applyLockTask(policy)
-        if (policy != null && d.isOwner) dpm.setStatusBarDisabled(admin, policy.statusBarDisabled && !supportActive())
+        if (policy != null && d.isOwner) {
+            runCatching { dpm.setStatusBarDisabled(admin, policy.statusBarDisabled && !supportActive()) }
+            runCatching { applyRestrictions(policy) }
+        }
     }
 
     fun apply(policy: Policy, version: Long): Report {
@@ -144,7 +152,8 @@ class PolicyApplier(private val ctx: Context, private val store: AgentStore) {
     private fun applyRestrictions(policy: Policy) {
         val mapped = RestrictionMapper.map(policy.restrictions)
         mapped.unknown.forEach { store.recordError("policy.unknown_restriction") }
-        val want = mapped.valid.toSet()
+        // Full unlock lifts no_modify_accounts / no_install_apps for its duration; ending it puts them back (the next call has full = false).
+        val want = FullUnlockRestrictions.effective(mapped.valid.toSet(), store.fullSession)
         val previously = store.appliedRestrictions
         // Clear only what this agent applied before and the new policy no longer lists.
         for (k in previously - want) dpm.clearUserRestriction(admin, k)

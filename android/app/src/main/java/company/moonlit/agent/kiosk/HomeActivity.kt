@@ -258,6 +258,7 @@ class HomeActivity : AppCompatActivity() {
             kioskLaunchedAt = KioskState.kioskLaunchedAt,
             nowMs = now,
             openHome = policy?.isOpenHome == true,
+            fullSession = store.fullSession,
         )
         forceRelaunch = false
         if (r != HomeRoute.PANEL) panelOpen = false
@@ -283,6 +284,13 @@ class HomeActivity : AppCompatActivity() {
                     support.render(left, SupportTiming.unlockedText(who, store.supportUntil), now)
                     handler.postDelayed(routeRunnable, 1_000)
                 }
+            }
+            HomeRoute.FULL -> {
+                // Full unlock: the unlocked app grid is Home. No kiosk redirect, no relaunch, no lock task.
+                show(support.view)
+                runCatching { stopLockTask() }
+                support.renderFull(now)
+                handler.postDelayed(routeRunnable, 5_000)
             }
             HomeRoute.OPEN_HOME -> {
                 show(support.view)

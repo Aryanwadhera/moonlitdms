@@ -9,6 +9,7 @@ export const coreOps: OpRegistry = {
   "devices.get": { kind: "query", ref: internal.devices.get },
   "devices.create": { kind: "mutation", ref: internal.devices.create },
   "devices.update": { kind: "mutation", ref: internal.devices.update },
+  "devices.setFullUnlock": { kind: "mutation", ref: internal.devices.setFullUnlock },
   "devices.setStatus": { kind: "mutation", ref: internal.devices.setStatus },
   "devices.linkPassport": { kind: "mutation", ref: internal.devices.linkPassport },
   "devices.unlinkPassport": { kind: "mutation", ref: internal.devices.unlinkPassport },

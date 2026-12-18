@@ -71,6 +71,12 @@ class DeviceCommandExecutor(
                 if (Relock.reasonForCommand(cmd.type) != null) SupportSession.relock(ctx)
                 Outcome.done()
             }
+            "relock" -> {
+                // Ends any unlocked session, timed or full, and returns the tablet to Store Lock. Does nothing when locked.
+                delay(Notices.LEAD_MS)
+                SupportSession.relock(ctx)
+                Outcome.done()
+            }
             "start_lost_mode" -> {
                 delay(Notices.LEAD_MS)
                 startLost(cmd.params)

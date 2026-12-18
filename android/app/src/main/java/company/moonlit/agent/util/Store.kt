@@ -141,6 +141,24 @@ class AgentStore(private val kv: KvStore) {
     var supportUntil: Long
         get() = kv.getString("supportUntil")?.toLongOrNull() ?: 0L
         set(v) = kv.putString("supportUntil", v.toString())
+    /** True while a Full unlock session is open (demo unit). It has no timer: `supportUntil` is irrelevant. */
+    var fullSession: Boolean
+        get() = kv.getString("fullSession") == "1"
+        set(v) = kv.putString("fullSession", if (v) "1" else null)
+
+    /** The last policy response had `fullUnlock: true`: the device PIN opens full unlock, and removeUnlisted never uninstalls. */
+    var fullUnlockEnabled: Boolean
+        get() = kv.getString("fullUnlockEnabled") == "1"
+        set(v) = kv.putString("fullUnlockEnabled", if (v) "1" else "0")
+
+    /** False until a policy fetch by agent >= 1.5.0 has recorded [fullUnlockEnabled] (an update triggers one refetch). */
+    val fullUnlockKnown: Boolean get() = kv.getString("fullUnlockEnabled") != null
+
+    /** Packages launched through the agent's grid or the switcher, newest first (max 8). */
+    var recentApps: List<String>
+        get() = jsonStrings(kv.getString("recentApps"))
+        set(v) = kv.putString("recentApps", JSONArray(v).toString())
+
     var supportStartedAt: Long
         get() = kv.getString("supportStartedAt")?.toLongOrNull() ?: 0L
         set(v) = kv.putString("supportStartedAt", v.toString())
@@ -254,7 +272,7 @@ class AgentStore(private val kv: KvStore) {
             "supportUntil", "catalogPackages", "errors", "revoked", "supportPinJson", "deviceName", "kioskAppJson",
             "supportStartedAt", "supportBy", "supportCodesJson", "supportCodeId", "supportCodeLabel", "supportMinutes", "supportBootId", "pendingSupportSession",
             "suspendedPackages", "wallpaperAppliedVersion", "managedWifiSsids", "pushedWifiJson", "supportEmail", "supportPhone", "helpQueueJson",
-            "moonlitDeviceId", "deviceSerial", "passportConfigHash", "issueShowing", "issueAt",
+            "moonlitDeviceId", "deviceSerial", "passportConfigHash", "issueShowing", "issueAt", "fullSession", "fullUnlockEnabled", "recentApps",
         ).forEach { kv.putString(it, null) }
     }
 

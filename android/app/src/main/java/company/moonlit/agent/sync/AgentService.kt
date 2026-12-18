@@ -35,7 +35,9 @@ import company.moonlit.agent.net.Connectivity
 import company.moonlit.agent.kiosk.KioskSetup
 import company.moonlit.agent.kiosk.SetupErrors
 import company.moonlit.agent.kiosk.SetupStatus
+import company.moonlit.agent.kiosk.SessionLogic
 import company.moonlit.agent.kiosk.SupportSession
+import company.moonlit.agent.kiosk.SwitcherController
 import company.moonlit.agent.net.UnauthorizedException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -165,6 +167,8 @@ class AgentService : Service() {
         g.dpm.grantSelfPermissions()
         // No install can be in flight in a fresh process: drop any install UI packages left on the lock-task allowlist.
         g.applier.reconcileLockTask(g.policy())
+        // A restart (or a reboot that ended a full unlock) re-asserts the lockdown at once, not at the next sync.
+        runCatching { engine.enforceApps() }
         runCatching { g.passportConfig.apply(g.policy()) }
         engine.ackPendingSelfUpdate()
         scope.launch { engine.commandWorker() }
@@ -358,9 +362,13 @@ class AgentService : Service() {
         val g = graph
         while (scope.isActive) {
             // Time is up, or the device rebooted since the session started: lock again and relaunch the kiosk.
-            if (g.store.supportUntil != 0L) withContext(Dispatchers.Main) { SupportSession.reconcile(applicationContext) }
+            val recorded = SessionLogic.recorded(g.store.fullSession, g.store.supportUntil)
+            if (recorded) withContext(Dispatchers.Main) { SupportSession.reconcile(applicationContext) }
             withContext(Dispatchers.Main) {
-                val want = g.policy()?.kiosk?.pkg != null && !g.store.lostMode
+                // The Moonlit switcher exists only during a full unlock (this also removes it if a session ended another way).
+                SwitcherController.sync(applicationContext)
+                // The 7-tap corner target is for the locked kiosk; it is off during a full unlock.
+                val want = g.policy()?.kiosk?.pkg != null && !g.store.lostMode && !g.store.fullSession
                 if (want) {
                     if (overlay == null) overlay = CornerOverlay(applicationContext)
                     overlay?.show()
@@ -368,7 +376,7 @@ class AgentService : Service() {
                     overlay?.hide()
                 }
             }
-            delay(if (g.store.supportUntil != 0L) 3_000 else 10_000)
+            delay(if (SessionLogic.recorded(g.store.fullSession, g.store.supportUntil)) 3_000 else 10_000)
         }
     }
 
@@ -385,6 +393,7 @@ class AgentService : Service() {
         packageReceiver?.let { runCatching { unregisterReceiver(it) } }
         LiveState.onStart = null
         overlay?.hide()
+        SwitcherController.hide()
         scope.cancel()
         super.onDestroy()
     }

@@ -68,11 +68,21 @@ export function buildDemoPolicy(): Record<string, unknown> {
   };
 }
 
-/** Inserts the default (Store Lock) and the demo policy if missing. Idempotent. */
+export const DEMO_LOCK_POLICY_KEY = "passport-demo-lock-v1";
+export const DEMO_KIOSK_PACKAGE = "co.passportos.counter.demo";
+
+/** Store Lock for the demo unit: identical to the store policy except the kiosk package is the Passport demo build. */
+export function buildDemoLockPolicy(): Record<string, unknown> {
+  const body = buildAgentPolicy();
+  return { ...body, kiosk: { mode: "single_app", package: DEMO_KIOSK_PACKAGE } };
+}
+
+/** Inserts the default (Store Lock), the demo (open) and the demo Store Lock policy if missing. Idempotent. */
 export async function ensureAgentPolicySeeded(ctx: MutationCtx): Promise<void> {
   const seeds: { key: string; displayName: string; body: Record<string, unknown> }[] = [
     { key: DEFAULT_AGENT_POLICY_KEY, displayName: "Passport kiosk (Moonlit Agent)", body: buildAgentPolicy() },
     { key: DEMO_AGENT_POLICY_KEY, displayName: "Demo (open)", body: buildDemoPolicy() },
+    { key: DEMO_LOCK_POLICY_KEY, displayName: "Store Lock (Preview)", body: buildDemoLockPolicy() },
   ];
   for (const s of seeds) {
     const existing = await ctx.db.query("agentPolicies").withIndex("by_key", (q) => q.eq("key", s.key)).first();

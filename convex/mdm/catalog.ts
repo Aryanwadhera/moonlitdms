@@ -85,6 +85,8 @@ export const COMMAND_CATALOG = {
     sanitize: (raw) => ({ text: text(obj(raw).text, "text", { required: true, max: 300 }) }),
   },
   locate: { tier: "safe", phrase: "none", providers: AGENT_ONLY, sanitize: none },
+  // Ends any unlocked session (timed or full) and returns the tablet to Store Lock. Safe: it only increases security.
+  relock: { tier: "safe", phrase: "none", providers: AGENT_ONLY, sanitize: none },
   // standard
   reboot: { tier: "standard", phrase: "assetTag", providers: ALL_PROVIDERS, sanitize: none },
   restart_kiosk_app: { tier: "standard", phrase: "assetTag", providers: AGENT_ONLY, sanitize: none },
@@ -180,6 +182,7 @@ export function commandLabel(type: string, app?: { packageName: string; versionN
     ring: "Ring",
     show_message: "Message",
     locate: "Locate",
+    relock: "Lock now",
     reboot: "Restart",
     restart_kiosk_app: "Restart kiosk app",
     lock: "Lock",

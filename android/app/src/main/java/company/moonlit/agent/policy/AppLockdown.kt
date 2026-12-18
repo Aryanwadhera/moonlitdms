@@ -42,6 +42,17 @@ object AppLockdown {
     }
 
     /**
+     * The `apps` policy as enforced. A device whose policy has `fullUnlock` never uninstalls apps (the founder installs
+     * Play apps during a full unlock; relock suspends them instead), so `removeUnlisted` is off for it.
+     */
+    fun effectiveApps(apps: AppsPolicy?, fullUnlockEnabled: Boolean): AppsPolicy? =
+        if (apps != null && fullUnlockEnabled && apps.removeUnlisted) apps.copy(removeUnlisted = false) else apps
+
+    /** The uninstall guard: a package is removed only when removeUnlisted is on, the device is not full-unlock enabled and no full session is open. */
+    fun uninstallAllowed(removeUnlisted: Boolean, fullUnlockEnabled: Boolean, fullActive: Boolean): Boolean =
+        removeUnlisted && !fullUnlockEnabled && !fullActive
+
+    /**
      * What to change now. [previouslySuspended] is what the agent suspended earlier (kept in the Store). [installed] says
      * whether a package is still installed, so a package that is gone is only dropped from tracking, not unsuspended.
      */
@@ -52,8 +63,11 @@ object AppLockdown {
         previouslySuspended: Set<String>,
         installed: (String) -> Boolean,
         ownPackage: String,
+        fullActive: Boolean = false,
     ): Plan {
         require(ownPackage in keep) { "keep set must contain the agent" }
+        // Full unlock: release everything the agent suspended, enforce nothing, uninstall nothing.
+        if (fullActive) return Plan(emptySet(), previouslySuspended.filter(installed).toSet(), emptySet())
         if (apps == null || !apps.isAllowlist) {
             // Open: release exactly what we suspended and nothing else.
             return Plan(emptySet(), previouslySuspended.filter(installed).toSet(), emptySet())
