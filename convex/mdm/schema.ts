@@ -103,7 +103,7 @@ export const mdmTables = {
     uptimeMs: v.optional(v.number()),
     bootAt: v.optional(v.number()),
     screenOn: v.optional(v.boolean()),
-    supportSession: v.optional(v.object({ startedAt: v.number(), until: v.number(), by: v.union(v.literal("pin"), v.literal("remote")), codeId: v.optional(v.string()), codeLabel: v.optional(v.string()) })),
+    supportSession: v.optional(v.object({ startedAt: v.number(), until: v.number(), by: v.union(v.literal("pin"), v.literal("remote")), codeId: v.optional(v.string()), codeLabel: v.optional(v.string()), full: v.optional(v.boolean()) })),
     // Latest install progress or result reported by the agent (docs/AGENT.md section 5).
     install: v.optional(
       v.object({

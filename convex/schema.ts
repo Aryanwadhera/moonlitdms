@@ -46,6 +46,8 @@ export default defineSchema({
     clientName: v.optional(v.string()),
     purpose: vDevicePurpose,
     purposeNote: v.optional(v.string()),
+    // Full unlock (agent >= 1.5.0): only for purpose "demo". Set by devices.setFullUnlock (docs/AGENT.md section 7).
+    fullUnlock: v.optional(v.boolean()),
 
     purchaseDate: v.optional(v.number()),
     vendor: v.optional(v.string()),

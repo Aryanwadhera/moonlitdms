@@ -15,7 +15,11 @@ import company.moonlit.agent.kiosk.KioskAction
 import company.moonlit.agent.kiosk.KioskApp
 import company.moonlit.agent.kiosk.KioskSetup
 import company.moonlit.agent.kiosk.KioskUpdate
+import company.moonlit.agent.kiosk.SessionLogic
 import company.moonlit.agent.kiosk.SetupStatus
+import company.moonlit.agent.kiosk.SupportSession
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import company.moonlit.agent.policy.AppLockdownRunner
 import company.moonlit.agent.policy.Policy
@@ -36,7 +40,7 @@ class SyncEngine(private val ctx: Context) {
     private val installer = AppInstaller(ctx)
     private val executor = DeviceCommandExecutor(ctx, this, installer)
     private val processor = CommandProcessor(ExecutedLog(store.kvStore), g.client, executor)
-    private val lockdown = AppLockdownRunner(ctx, store, installer)
+    private val lockdown get() = g.lockdown
 
     private val queue = Channel<Command>(Channel.UNLIMITED)
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
@@ -86,8 +90,11 @@ class SyncEngine(private val ctx: Context) {
         val install = Installs.telemetry.forHeartbeat()
         if (install != null) telemetry.put("install", install.toJson())
         // Local audit of a support session, sent once.
+        // A full unlock is reported on every heartbeat while it lasts (`full: true`, no timer); the pending entry still
+        // covers one that ended before the next heartbeat.
         val pendingSupport = store.pendingSupportSession
-        if (pendingSupport != null) runCatching { telemetry.put("supportSession", JSONObject(pendingSupport)) }
+        val sessionNow = if (store.fullSession) SessionLogic.fullTelemetry(store.supportStartedAt, store.supportCodeId, store.supportCodeLabel).toString() else pendingSupport
+        if (sessionNow != null) runCatching { telemetry.put("supportSession", JSONObject(sessionNow)) }
         val res = g.client.heartbeat(telemetry)
         Installs.telemetry.markSent(install)
         if (pendingSupport != null && store.pendingSupportSession == pendingSupport) store.pendingSupportSession = null
@@ -102,7 +109,7 @@ class SyncEngine(private val ctx: Context) {
         val kioskPkg = policy?.kiosk?.pkg
         val kioskDiffers = kioskPkg != null && installedVersion(kioskPkg) != null &&
             KioskUpdate.needsRefetch(installedVersion(kioskPkg), res.kioskAppVersionCode, KioskApp.parse(store.kioskAppJson), kioskPkg)
-        val needPolicy = (v != null && v != store.policyVersionApplied) || store.supportCodesJson == null || kioskDiffers
+        val needPolicy = (v != null && v != store.policyVersionApplied) || store.supportCodesJson == null || !store.fullUnlockKnown || kioskDiffers
         if (needPolicy && now - lastPolicyAttempt > POLICY_RETRY_MS) {
             runCatching { syncPolicy(force = false) }
             if (kioskDiffers) KioskSetup.wake.trySend(Unit)
@@ -186,6 +193,9 @@ class SyncEngine(private val ctx: Context) {
         store.supportCodesJson = company.moonlit.agent.kiosk.SupportCodes.normalizedJson(fetched.supportPins, fetched.supportPin)
         store.supportPinJson = null
         store.kioskAppJson = fetched.kioskApp?.toJson()?.toString()
+        // Full unlock rides along with the policy. A policy that no longer has it ends an open full session.
+        store.fullUnlockEnabled = fetched.fullUnlock
+        if (!fetched.fullUnlock && store.fullSession) withContext(Dispatchers.Main) { SupportSession.end(ctx) }
         val newPolicy = Policy.parse(json)
         val old = g.policy()
         // Writes only when the values changed (hash), so this is cheap on every sync.

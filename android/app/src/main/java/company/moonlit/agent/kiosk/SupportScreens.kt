@@ -108,7 +108,11 @@ class PinActivity : AppCompatActivity() {
                 if (hit != null) {
                     lockout.recordSuccess()
                     matched = hit
-                    chooseDuration(hit)
+                    if (SessionLogic.entryFor(hit.id, graph.store.fullUnlockEnabled) == SessionLogic.Entry.FULL) {
+                        startFull(hit)
+                    } else {
+                        chooseDuration(hit)
+                    }
                 } else {
                     lockout.recordFailure()
                     val wait = lockout.remainingMs()
@@ -131,6 +135,13 @@ class PinActivity : AppCompatActivity() {
         }
         col.addView(Button(this).apply { text = "Cancel"; setOnClickListener { finish() } })
         setContentView(col)
+    }
+
+    /** The device PIN on a demo unit with Full unlock: opens it directly, with no duration to choose. */
+    private fun startFull(code: SupportCode) {
+        SupportSession.startFull(this, code.id, code.label)
+        startActivity(HomeActivity.relaunchIntent(this))
+        finish()
     }
 
     private fun startUnlocked(code: SupportCode, minutes: Int) {

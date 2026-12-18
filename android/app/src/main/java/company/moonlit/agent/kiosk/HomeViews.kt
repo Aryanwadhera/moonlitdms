@@ -261,6 +261,28 @@ internal class SupportView(
         if (!loading && nowMs - appsLoadedAt > APPS_REFRESH_MS) loadApps(nowMs)
     }
 
+    /** Full unlock (demo unit): no timer, the unlocked app grid, Lock. */
+    fun renderFull(nowMs: Long) {
+        banner.text = "Full unlock"
+        clock.visibility = View.GONE
+        val r = revoked()
+        note.text = if (r) "Needs re-enrollment: the server no longer recognizes this agent." else ""
+        val key = "full:$r"
+        if (shownButtons != key) {
+            shownButtons = key
+            buttons.removeAllViews()
+            addButton("Lock", primary = true) { onLockNow() }
+            addButton("Device details") { onDeviceDetails() }
+            addButton("Settings") { onSettings() }
+            addButton("Wi-Fi settings") { onWifi() }
+            addButton("Sync now") { onSync() }
+            addButton("Contact Moonlit") { onHelp() }
+            if (r) addButton("Re-enroll this device") { onReenroll() }
+        }
+        // Apps the agent suspended are released a moment after the session opens, so the grid refreshes quickly.
+        if (!loading && nowMs - appsLoadedAt > FULL_APPS_REFRESH_MS) loadApps(nowMs)
+    }
+
     /** The demo profile (no kiosk in the policy): the same grid as the permanent Home, with no timer and no lock buttons. */
     fun renderOpen(nowMs: Long) {
         banner.text = "Moonlit Device"
@@ -293,7 +315,7 @@ internal class SupportView(
             val g = ctx.graph
             val policy = g.policy()
             // Allowed, non-suspended apps only. With an allowlist in force, only the keep set shows at all.
-            val allowedOnly = if (policy?.apps?.isAllowlist == true) AppLockdownRunner.keepSet(ctx, g.store, policy) else null
+            val allowedOnly = if (policy?.apps?.isAllowlist == true && !g.store.fullSession) AppLockdownRunner.keepSet(ctx, g.store, policy) else null
             val picked = AppGrid.select(
                 entries, ctx.packageName,
                 isSuspended = { pkg -> runCatching { g.dpm.isOwner && g.dpm.dpm.isPackageSuspended(g.dpm.admin, pkg) }.getOrDefault(false) },
@@ -315,7 +337,10 @@ internal class SupportView(
             setPadding(Brand.dp(ctx, 6), Brand.dp(ctx, 8), Brand.dp(ctx, 6), Brand.dp(ctx, 8))
             setOnClickListener {
                 val i = ctx.packageManager.getLaunchIntentForPackage(e.pkg)
-                if (i != null) runCatching { ctx.startActivity(i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                if (i != null) {
+                    ctx.graph.store.let { it.recentApps = RecentApps.push(it.recentApps, e.pkg, ctx.packageName) }
+                    runCatching { ctx.startActivity(i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                }
             }
         }
         c.addView(android.widget.ImageView(ctx).apply { setImageDrawable(icon) }, LinearLayout.LayoutParams(Brand.dp(ctx, 56), Brand.dp(ctx, 56)))
@@ -329,5 +354,6 @@ internal class SupportView(
     private companion object {
         const val COLUMNS = 5
         const val APPS_REFRESH_MS = 30_000L
+        const val FULL_APPS_REFRESH_MS = 5_000L
     }
 }

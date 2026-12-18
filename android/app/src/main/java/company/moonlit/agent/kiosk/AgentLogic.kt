@@ -51,6 +51,7 @@ object Notices {
         "support_session" to "Unlocked",
         "release" to "Release this tablet",
         "lock" to "Lock",
+        "relock" to "Lock now",
         "start_lost_mode" to "Lost mode",
         "stop_lost_mode" to "Lost mode off",
     )
@@ -76,7 +77,7 @@ object Notices {
             "reboot" -> NoticeSpec("Restarting in {n}…$by", REBOOT_MS, NoticeStyle.INFO, countdown = true)
             "wipe" -> NoticeSpec("This tablet will be erased in {n}…$by", WIPE_MS, NoticeStyle.WARNING, countdown = true)
             "install_app", "update_app" -> NoticeSpec("Installing ${appName(params)}…$by", INSTALL_HOLD_MS)
-            "lock", "start_lost_mode" -> NoticeSpec(headline(type, label) + by, LEAD_MS)
+            "lock", "relock", "start_lost_mode" -> NoticeSpec(headline(type, label) + by, LEAD_MS)
             else -> NoticeSpec(headline(type, label) + by, SHORT_MS)
         }
     }
@@ -199,7 +200,7 @@ object SupportTiming {
 }
 
 /** Why the kiosk is relocked, and what a relock must do. All of these end the unlocked session. */
-enum class RelockReason { TIMEOUT, LOCK_NOW, REBOOT, REMOTE_POLICY_CHANGE, REMOTE_LOCK }
+enum class RelockReason { TIMEOUT, LOCK_NOW, REBOOT, REMOTE_POLICY_CHANGE, REMOTE_LOCK, REMOTE_RELOCK, FULL_REVOKED }
 
 enum class RelockStep { CLEAR_SESSION, REAPPLY_LOCK_TASK_ALLOWLIST, REASSERT_PREFERRED_HOME, DISABLE_STATUS_BAR, RESTART_LOCK_TASK, RELAUNCH_KIOSK }
 
@@ -217,6 +218,7 @@ object Relock {
     fun reasonForCommand(type: String): RelockReason? = when (type) {
         "policy_change" -> RelockReason.REMOTE_POLICY_CHANGE
         "lock" -> RelockReason.REMOTE_LOCK
+        "relock" -> RelockReason.REMOTE_RELOCK
         else -> null
     }
 
@@ -254,7 +256,7 @@ object AppGrid {
 }
 
 /** What the Home screen should show. */
-enum class HomeRoute { LOST, NOT_ENROLLED, SETUP, SUPPORT, OPEN_HOME, PANEL, LAUNCH_KIOSK }
+enum class HomeRoute { LOST, NOT_ENROLLED, SETUP, SUPPORT, FULL, OPEN_HOME, PANEL, LAUNCH_KIOSK }
 
 object HomeRouter {
     /** A kiosk that exited sooner than this after launch is treated as a crash/exit, not a Home press. */
@@ -276,9 +278,12 @@ object HomeRouter {
         kioskLaunchedAt: Long,
         nowMs: Long,
         openHome: Boolean = false,
+        fullSession: Boolean = false,
     ): HomeRoute = when {
         lost -> HomeRoute.LOST
         !enrolled -> HomeRoute.NOT_ENROLLED
+        // Full unlock: Home is the app grid for good (no kiosk redirect, no relaunch) until the session ends.
+        fullSession -> HomeRoute.FULL
         // A policy without a kiosk (the demo profile): the app grid is Home for good, with no lock task.
         openHome -> HomeRoute.OPEN_HOME
         // Unlocked mode wins over Setup: with no kiosk app installed yet, an "Unlock" or remote support_session must

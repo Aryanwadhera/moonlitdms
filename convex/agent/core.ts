@@ -358,6 +358,8 @@ export const policyFor = internalQuery({
       wifiNetworks: await wifiFor(loc),
       // Identity for the kiosk app's managed config (agent >= 1.4.1). The serial is already shown to the tablet in device-info.
       ...(device ? { device: { id: device._id as string, assetTag: device.assetTag, serial: device.serial } } : {}),
+      // Full unlock (agent >= 1.5.0): only while the flag is on and the device is a demo unit; otherwise the key is omitted.
+      ...(device?.fullUnlock === true && device.purpose === "demo" ? { fullUnlock: true } : {}),
       ...supportContact(),
       ...(kioskApp ? { kioskApp } : {}),
     };
@@ -560,7 +562,17 @@ export const heartbeat = internalMutation({
     if (prior) await ctx.db.replace(prior._id, snap);
     else await ctx.db.insert("mdmSnapshots", snap);
     // A PIN-opened support session is audited once per startedAt (a remote one already has its support_session command).
-    if (t.supportSession?.by === "pin" && prior?.supportSession?.startedAt !== t.supportSession.startedAt) {
+    if (t.supportSession?.full === true && prior?.supportSession?.startedAt !== t.supportSession.startedAt) {
+      // Full unlock (demo unit): its own audit entry, once per startedAt. It has no timer and no code label.
+      await audit(ctx, {
+        actor: agentActor(ad._id),
+        action: "agent.support.full",
+        targetType: "agentDevice",
+        targetId: ad._id,
+        deviceId: device._id,
+        meta: { startedAt: t.supportSession.startedAt },
+      });
+    } else if (t.supportSession?.by === "pin" && prior?.supportSession?.startedAt !== t.supportSession.startedAt) {
       await audit(ctx, {
         actor: agentActor(ad._id),
         action: "agent.support.pin",

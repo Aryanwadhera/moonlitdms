@@ -7,7 +7,7 @@ import { audit } from "./lib/audit";
 import { fail } from "./lib/errors";
 import { assertWithinCap } from "./lib/scan";
 import { checkArgs, nullableFields, omit, optionalFields, toChanges } from "./lib/validate";
-import { LIMITS, vDevicePurpose, vDeviceStatus, vDeviceType } from "./shared";
+import { ADMIN_ROLES, LIMITS, vDevicePurpose, vDeviceStatus, vDeviceType } from "./shared";
 
 const SCAN_CAP = 2000;
 
@@ -297,6 +297,7 @@ export const get = internalQuery({
       : undefined;
     return {
       ...omit(d, ["serialNorm"]),
+      fullUnlock: d.fullUnlock === true,
       location: location ? { _id: location._id, name: location.name } : undefined,
       insurance: insurance.map((i) => omit(i, ["policyNumber"])),
       claims,
@@ -376,13 +377,42 @@ export const update = internalMutation({
       );
     }
 
+    // Full unlock only exists for demo units: a purpose that is no longer "demo" clears it in the same write.
+    const clearsFullUnlock = d.fullUnlock === true && typeof changes.purpose === "string" && changes.purpose !== "demo";
+    if (clearsFullUnlock) extra.fullUnlock = undefined;
+
     await ctx.db.patch(d._id, { ...changes, ...extra, updatedAt: Date.now() });
-    if ("locationId" in changes && changes.locationId !== d.locationId) {
+    const locationMoved = "locationId" in changes && changes.locationId !== d.locationId;
+    if (locationMoved || clearsFullUnlock) {
       const ad = await activeAgentFor(ctx, d._id);
-      if (ad) await ctx.db.patch(ad._id, { pinRev: (ad.pinRev ?? 0) + 1 }); // the exit codes differ per location, so the tablet refetches its policy
+      if (ad) await ctx.db.patch(ad._id, { pinRev: (ad.pinRev ?? 0) + 1 }); // exit codes differ per location and fullUnlock leaves /policy, so the tablet refetches
     }
     await audit(ctx, { actor, action: "device.update", targetType: "device", targetId: d._id, deviceId: d._id, meta: { fields } });
+    if (clearsFullUnlock) {
+      await audit(ctx, { actor, action: "device.fullUnlock.set", targetType: "device", targetId: d._id, deviceId: d._id, meta: { enabled: false, reason: "purpose changed" } });
+    }
     return { ok: true };
+  },
+});
+
+/**
+ * Full unlock (agent >= 1.5.0, docs/AGENT.md section 7): lets the demo tablet's device PIN open a normal Android session.
+ * Protective: portal only, admin, and only for purpose "demo" when enabling. Moves the device's policy version so the tablet refetches.
+ */
+export const setFullUnlock = internalMutation({
+  args: { actor: vActor, args: v.object({ deviceId: v.id("devices"), enabled: v.boolean(), reason: v.string() }) },
+  handler: async (ctx, { actor, args }) => {
+    if (actor.via !== "portal") fail("FORBIDDEN", "Full unlock can only be changed from the MyMoonlit portal");
+    if (!ADMIN_ROLES.some((r) => r === actor.role)) fail("FORBIDDEN", "Admin access required");
+    const reason = args.reason.trim();
+    if (!reason || reason.length > LIMITS.shortText) fail("VALIDATION", `A reason (up to ${LIMITS.shortText} characters) is required`);
+    const d = await getDevice(ctx, args.deviceId);
+    if (args.enabled && d.purpose !== "demo") fail("VALIDATION", "Full unlock is only available for demo devices");
+    await ctx.db.patch(d._id, { fullUnlock: args.enabled ? true : undefined, updatedAt: Date.now() });
+    const ad = await activeAgentFor(ctx, d._id);
+    if (ad) await ctx.db.patch(ad._id, { pinRev: (ad.pinRev ?? 0) + 1 }); // same mechanism as PIN and exit-code changes
+    await audit(ctx, { actor, action: "device.fullUnlock.set", targetType: "device", targetId: d._id, deviceId: d._id, meta: { enabled: args.enabled, reason } });
+    return { ok: true, fullUnlock: args.enabled };
   },
 });
 

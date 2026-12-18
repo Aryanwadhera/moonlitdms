@@ -24,6 +24,8 @@ class AgentGraph(val app: Context) {
     val network = NetworkMonitor(app)
     val wifi = WifiApplier(app, store)
     val help = HelpSender(client, store)
+    /** One lockdown runner for the whole process, so its runs are serialized whichever trigger starts them (sync, package added, session end). */
+    val lockdown by lazy { company.moonlit.agent.policy.AppLockdownRunner(app, store, company.moonlit.agent.commands.AppInstaller(app)) }
     val passportConfig = company.moonlit.agent.policy.PassportConfigApplier(app, store)
 
     fun policy(): Policy? = store.policyJson?.let { runCatching { Policy.parse(it) }.getOrNull() }

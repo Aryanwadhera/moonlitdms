@@ -27,7 +27,10 @@ class AppLockdownRunner(private val ctx: Context, private val store: AgentStore,
             val keep = keepSet(ctx, store, policy)
             val candidates = launchable(pm)
             val previous = store.suspendedPackages
-            val plan = AppLockdown.plan(policy?.apps, candidates, keep, previous, { isInstalled(pm, it) }, ctx.packageName)
+            val plan = AppLockdown.plan(
+                AppLockdown.effectiveApps(policy?.apps, store.fullUnlockEnabled), candidates, keep, previous, { isInstalled(pm, it) }, ctx.packageName,
+                fullActive = store.fullSession,
+            )
             if (plan == AppLockdown.Plan.NONE && previous.isEmpty()) return@withLock
 
             var failedSuspend = emptySet<String>()
@@ -45,6 +48,8 @@ class AppLockdownRunner(private val ctx: Context, private val store: AgentStore,
             for (pkg in plan.toUninstall) {
                 // Re-check right before removing: a catalog install may have been recorded while we were working.
                 if (pkg in store.catalogPackages || pkg == ctx.packageName || pkg == policy?.kiosk?.pkg) continue
+                // A full unlock may have started (or the policy gained fullUnlock) while this run was working: never remove then.
+                if (!AppLockdown.uninstallAllowed(true, store.fullUnlockEnabled, store.fullSession)) continue
                 installer.uninstall(pkg).fold({ uninstalled.add(pkg) }, { store.recordError("apps.uninstall_failed") })
             }
             store.suspendedPackages = AppLockdown.trackedAfter(previous, plan, failedSuspend, failedUnsuspend, uninstalled)
