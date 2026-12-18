@@ -128,6 +128,9 @@ export const mdmTables = {
         ip: v.optional(v.string()),
         carrier: v.optional(v.string()),
         signalLevel: v.optional(v.number()),
+        // Agent >= 1.4.1: connectivity state and a weak Wi-Fi signal flag.
+        state: v.optional(v.union(v.literal("online"), v.literal("no_internet"), v.literal("captive"), v.literal("offline"))),
+        weak: v.optional(v.boolean()),
       }),
     ),
     // ICCIDs are never stored here: only the last 4 digits and whether the hash matched a deviceConnections row.

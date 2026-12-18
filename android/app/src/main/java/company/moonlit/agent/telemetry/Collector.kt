@@ -135,6 +135,15 @@ class Collector(private val ctx: Context, private val store: AgentStore) {
             else -> "none"
         }
         val o = JSONObject().put("type", type)
+        o.put(
+            "state",
+            company.moonlit.agent.net.Connectivity.wireState(
+                hasNetwork = caps != null,
+                hasInternet = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true,
+                validated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true,
+                captive = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) == true,
+            ),
+        )
         if (net != null) {
             cm.getLinkProperties(net)?.linkAddresses?.firstOrNull { it.address is Inet4Address }
                 ?.let { o.put("ip", it.address.hostAddress) }
@@ -145,6 +154,7 @@ class Collector(private val ctx: Context, private val store: AgentStore) {
             info?.ssid?.takeIf { it != WifiManager.UNKNOWN_SSID && it != "<unknown ssid>" }
                 ?.let { o.put("ssid", it.trim('"')) }
             info?.rssi?.takeIf { it > -127 }?.let { o.put("rssi", it) }
+            o.put("weak", company.moonlit.agent.net.Connectivity.weakWifi(info?.rssi?.takeIf { it > -127 }))
         }
         val tm = ctx.getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
         tm.networkOperatorName?.takeIf { it.isNotEmpty() }?.let { o.put("carrier", it) }

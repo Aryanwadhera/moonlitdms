@@ -356,6 +356,8 @@ export const policyFor = internalQuery({
       ...(ad.supportPin ? { supportPin: ad.supportPin } : {}),
       supportPins,
       wifiNetworks: await wifiFor(loc),
+      // Identity for the kiosk app's managed config (agent >= 1.4.1). The serial is already shown to the tablet in device-info.
+      ...(device ? { device: { id: device._id as string, assetTag: device.assetTag, serial: device.serial } } : {}),
       ...supportContact(),
       ...(kioskApp ? { kioskApp } : {}),
     };

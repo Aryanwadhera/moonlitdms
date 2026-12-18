@@ -143,6 +143,38 @@
             android:showWhenLocked="true"
             android:turnScreenOn="true" />
 
+        <!--
+          Entry points for the kiosk app (Passport OS): they only open the Store Lock unlock-code screen and the Contact Moonlit
+          form, take no extras and expose nothing sensitive. See docs/AGENT.md, "Integration with the kiosk app".
+        -->
+        <activity
+            android:name=".kiosk.ExternalUnlockActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@style/Theme.Moonlit.Trampoline">
+            <intent-filter>
+                <action android:name="company.moonlit.agent.action.UNLOCK" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name=".kiosk.ExternalContactActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@style/Theme.Moonlit.Trampoline">
+            <intent-filter>
+                <action android:name="company.moonlit.agent.action.CONTACT" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- Passport OS tells us when its own "Can't reach Passport" screen shows (hides our offline banner). Sender unverifiable before API 34; see IssueScreen.kt. -->
+        <receiver android:name=".kiosk.IssueScreenReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="co.passportos.counter.action.ISSUE_SCREEN" />
+            </intent-filter>
+        </receiver>
+
         <service
             android:name=".sync.AgentService"
             android:exported="false"

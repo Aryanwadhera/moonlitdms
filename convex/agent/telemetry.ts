@@ -15,6 +15,8 @@ export const vInstall = v.object({
   at: v.number(),
 });
 
+export const NET_STATES = ["online", "no_internet", "captive", "offline"] as const;
+
 export const vTelemetry = v.object({
   battery: v.optional(
     v.object({
@@ -45,6 +47,8 @@ export const vTelemetry = v.object({
       ip: v.optional(v.string()),
       carrier: v.optional(v.string()),
       signalLevel: v.optional(v.number()),
+      state: v.optional(v.union(v.literal("online"), v.literal("no_internet"), v.literal("captive"), v.literal("offline"))),
+      weak: v.optional(v.boolean()),
     }),
   ),
   sims: v.optional(
@@ -120,6 +124,8 @@ export function normalizeTelemetry(raw: unknown): Telemetry {
         ip: str(t.network.ip, 64),
         carrier: str(t.network.carrier, 64),
         signalLevel: num(t.network.signalLevel),
+        state: NET_STATES.includes(t.network.state as never) ? (t.network.state as "online") : undefined,
+        weak: typeof t.network.weak === "boolean" ? t.network.weak : undefined,
       }) as Telemetry["network"];
     }
   }

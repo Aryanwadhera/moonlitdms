@@ -26,6 +26,9 @@ import company.moonlit.agent.kiosk.BannerSpec
 import company.moonlit.agent.kiosk.CornerOverlay
 import company.moonlit.agent.kiosk.Brand
 import company.moonlit.agent.kiosk.KioskState
+import company.moonlit.agent.kiosk.IssueScreenLogic
+import company.moonlit.agent.kiosk.IssueScreenState
+import company.moonlit.agent.kiosk.KioskMonitor
 import company.moonlit.agent.kiosk.LowBattery
 import company.moonlit.agent.net.ConnState
 import company.moonlit.agent.net.Connectivity
@@ -77,6 +80,7 @@ class AgentService : Service() {
     private var packageReceiver: BroadcastReceiver? = null
     private var netListener: ((company.moonlit.agent.net.NetSnapshot) -> Unit)? = null
     private var wasOnline = true
+    private val kioskMonitor by lazy { KioskMonitor(this, graph.store) }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -161,6 +165,7 @@ class AgentService : Service() {
         g.dpm.grantSelfPermissions()
         // No install can be in flight in a fresh process: drop any install UI packages left on the lock-task allowlist.
         g.applier.reconcileLockTask(g.policy())
+        runCatching { g.passportConfig.apply(g.policy()) }
         engine.ackPendingSelfUpdate()
         scope.launch { engine.commandWorker() }
         scope.launch { housekeeping() }
@@ -291,8 +296,19 @@ class AgentService : Service() {
                 }
                 val snap = g.network.snapshot()
                 var spec: BannerSpec? = null
+                // Passport OS shows its own "Can't reach Passport" screen: hide our offline banner while it does.
+                IssueScreenState.load(g.store)
+                if (snap.state == ConnState.ONLINE) IssueScreenState.clear(g.store)
+                val kioskPkg = g.policy()?.kiosk?.pkg
+                val hideForIssue = snap.state != ConnState.ONLINE && IssueScreenLogic.hideBanner(
+                    IssueScreenState.showing, IssueScreenState.receivedAt, snap.notOnlineSince, now,
+                    IssueScreenState.showing && IssueScreenLogic.isPassport(kioskPkg) && kioskMonitor.isForeground(kioskPkg),
+                )
                 when (val b = Connectivity.banner(snap.state, snap.notOnlineSince, now, problemShown, backOnlineSince)) {
-                    is Connectivity.Banner.Problem -> {
+                    is Connectivity.Banner.Problem -> if (hideForIssue) {
+                        problemShown = false
+                        backOnlineSince = 0L
+                    } else {
                         problemShown = true
                         backOnlineSince = 0L
                         spec = BannerSpec(

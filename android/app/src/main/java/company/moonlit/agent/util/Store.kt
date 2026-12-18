@@ -44,6 +44,27 @@ class AgentStore(private val kv: KvStore) {
         get() = kv.getString("assetTag")
         set(v) = kv.putString("assetTag", v)
 
+    /** The MyMoonlit device id (devices._id), from the register response or the policy `device` block. */
+    var moonlitDeviceId: String?
+        get() = kv.getString("moonlitDeviceId")
+        set(v) = kv.putString("moonlitDeviceId", v)
+    var deviceSerial: String?
+        get() = kv.getString("deviceSerial")
+        set(v) = kv.putString("deviceSerial", v)
+
+    /** Fingerprint of the last managed config written for the Passport apps. */
+    var passportConfigHash: String?
+        get() = kv.getString("passportConfigHash")
+        set(v) = kv.putString("passportConfigHash", v)
+
+    /** Last `showing` from Passport OS's ISSUE_SCREEN broadcast, and when it arrived (epoch ms). */
+    var issueShowing: Boolean
+        get() = kv.getString("issueShowing") == "1"
+        set(v) = kv.putString("issueShowing", if (v) "1" else null)
+    var issueAt: Long
+        get() = kv.getString("issueAt")?.toLongOrNull() ?: 0L
+        set(v) = kv.putString("issueAt", if (v == 0L) null else v.toString())
+
     /** Device name from the register response, when the server sends one. */
     var deviceName: String?
         get() = kv.getString("deviceName")
@@ -233,6 +254,7 @@ class AgentStore(private val kv: KvStore) {
             "supportUntil", "catalogPackages", "errors", "revoked", "supportPinJson", "deviceName", "kioskAppJson",
             "supportStartedAt", "supportBy", "supportCodesJson", "supportCodeId", "supportCodeLabel", "supportMinutes", "supportBootId", "pendingSupportSession",
             "suspendedPackages", "wallpaperAppliedVersion", "managedWifiSsids", "pushedWifiJson", "supportEmail", "supportPhone", "helpQueueJson",
+            "moonlitDeviceId", "deviceSerial", "passportConfigHash", "issueShowing", "issueAt",
         ).forEach { kv.putString(it, null) }
     }
 

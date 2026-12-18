@@ -40,8 +40,8 @@ android {
         applicationId = "company.moonlit.agent"
         minSdk = 28
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.4.0"
+        versionCode = 9
+        versionName = "1.4.1"
     }
 
     defaultConfig {

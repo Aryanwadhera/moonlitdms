@@ -24,6 +24,7 @@ class AgentGraph(val app: Context) {
     val network = NetworkMonitor(app)
     val wifi = WifiApplier(app, store)
     val help = HelpSender(client, store)
+    val passportConfig = company.moonlit.agent.policy.PassportConfigApplier(app, store)
 
     fun policy(): Policy? = store.policyJson?.let { runCatching { Policy.parse(it) }.getOrNull() }
 
