@@ -172,6 +172,8 @@ class DeviceCommandExecutor(
         if (release.packageName == ctx.packageName) {
             g.store.pendingSelfUpdate = JSONObject().put("commandId", commandId).put("versionCode", release.versionCode).toString()
         }
+        // Known to the app lockdown before the install starts (PACKAGE_ADDED fires mid-install), so a catalog app is never removed.
+        g.store.catalogPackages = g.store.catalogPackages + release.packageName
         val r = installer.install(release)
         // Still running: the update did not replace us, so this command is acked normally below.
         if (release.packageName == ctx.packageName) g.store.pendingSelfUpdate = null

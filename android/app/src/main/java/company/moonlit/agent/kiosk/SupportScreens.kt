@@ -33,7 +33,7 @@ internal fun AppCompatActivity.label(text: String, size: Float = 18f): TextView 
 }
 
 /**
- * "Exit kiosk": code prompt, then a 15 minutes / 1 hour / 4 hours choice. The entered code is checked (PBKDF2) against
+ * "Unlock this device": code prompt, then a 15 minutes / 1 hour / 4 hours choice. The entered code is checked (PBKDF2) against
  * EVERY code from the server (the device PIN plus the store's exit codes). Five wrong tries lock it for a minute, then the
  * wait doubles on every further failure up to 24 hours (persisted across reboots, shared by all codes). With no codes it
  * says how to get one.
@@ -49,14 +49,14 @@ class PinActivity : AppCompatActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val col = column()
         if (graph.supportCodes().isEmpty()) {
-            col.addView(label("Exit kiosk", 26f))
+            col.addView(label("Unlock this device", 26f))
             col.addView(label(SupportCodes.NO_CODE_MESSAGE, 20f))
             col.addView(Button(this).apply { text = "Close"; setOnClickListener { finish() } })
             setContentView(col)
             return
         }
-        col.addView(label("Exit kiosk", 26f))
-        col.addView(label("Enter your exit code", 18f))
+        col.addView(label("Unlock this device", 26f))
+        col.addView(label("Enter a store unlock code", 18f))
         input = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
             gravity = Gravity.CENTER
@@ -121,7 +121,7 @@ class PinActivity : AppCompatActivity() {
     /** After a correct code: pick how long the kiosk stays unlocked. Nothing is unlocked before this choice. */
     private fun chooseDuration(code: SupportCode) {
         val col = column()
-        col.addView(label("Exit kiosk", 26f))
+        col.addView(label("Unlock this device", 26f))
         col.addView(label("Unlock for:", 18f))
         for (m in SupportTiming.STAFF_CHOICES_MIN) {
             col.addView(Button(this).apply {

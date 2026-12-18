@@ -20,8 +20,14 @@ object Kiosk {
     /** Options that start an activity (as a task root) directly in lock task mode. */
     fun lockTaskOptions(): Bundle = ActivityOptions.makeBasic().apply { setLockTaskEnabled(true) }.toBundle()
 
-    /** Lock-task options, except during a support session, when lock task is deliberately off. */
-    fun startOptions(ctx: Context): Bundle? = if (SupportSession.isActive(ctx)) null else lockTaskOptions()
+    /** True for a policy without a kiosk (the demo profile): no lock task, Home is the permanent app grid. */
+    fun isOpenHome(ctx: Context): Boolean = ctx.graph.policy()?.isOpenHome == true
+
+    /** True while the unlocked screens may be used: an unlocked session, or the demo profile's permanent open Home. */
+    fun unlockedNow(ctx: Context): Boolean = SupportSession.isActive(ctx) || isOpenHome(ctx)
+
+    /** Lock-task options, except during a support session (or on the demo profile), when lock task is deliberately off. */
+    fun startOptions(ctx: Context): Bundle? = if (unlockedNow(ctx)) null else lockTaskOptions()
 
     private fun launchIntent(ctx: Context, pkg: String): Intent? =
         ctx.packageManager.getLaunchIntentForPackage(pkg)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
@@ -121,7 +127,7 @@ object SupportNotification {
 
     fun post(ctx: Context, label: String, untilMs: Long) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Kiosk unlocked", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Unlocked", NotificationManager.IMPORTANCE_LOW))
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         fun action(code: Int, a: String) = PendingIntent.getBroadcast(ctx, code, Intent(ctx, SupportActionReceiver::class.java).setAction(a).setPackage(ctx.packageName), flags)
         val open = PendingIntent.getActivity(ctx, 2, Intent(ctx, HomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), flags)
@@ -148,7 +154,7 @@ object SupportNotification {
     }
 }
 
-/** An id for the current boot, so "once per boot" and "a reboot ends support mode" survive process restarts. */
+/** An id for the current boot, so "once per boot" and "a reboot ends the unlocked session" survive process restarts. */
 object BootId {
     fun current(ctx: Context): String {
         val count = runCatching { Settings.Global.getInt(ctx.contentResolver, Settings.Global.BOOT_COUNT, -1) }.getOrDefault(-1)

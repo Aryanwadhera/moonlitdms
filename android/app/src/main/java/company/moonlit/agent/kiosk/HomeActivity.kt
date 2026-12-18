@@ -22,6 +22,8 @@ import androidx.appcompat.app.AppCompatActivity
 import company.moonlit.agent.BuildConfig
 import company.moonlit.agent.R
 import company.moonlit.agent.graph
+import company.moonlit.agent.net.ConnState
+import company.moonlit.agent.net.Connectivity
 import company.moonlit.agent.setup.EnrollActivity
 import company.moonlit.agent.sync.AgentService
 
@@ -71,10 +73,13 @@ class HomeActivity : AppCompatActivity() {
         setup = SetupView(
             this,
             onRetry = { KioskSetup.wake.trySend(Unit) },
-            onExitKiosk = { if (HomeRouter.exitNeedsCode(graph.supportCodes().isNotEmpty())) openPin() else setup.say(HomeRouter.NO_CODE_MESSAGE) },
+            onUnlock = { if (HomeRouter.exitNeedsCode(graph.supportCodes().isNotEmpty())) openPin() else setup.say(HomeRouter.NO_CODE_MESSAGE) },
             onDeviceInfo = { panelOpen = true; route() },
+            onCheckNow = { checkConnectivityNow() },
+            onWifi = { openWifiPanel() },
+            onHelp = { openHelp() },
         )
-        panel = PanelView(this, onBack = { backToKiosk() }, onSync = { syncNow() }, onStaffExit = { staffExit() })
+        panel = PanelView(this, onBack = { backToKiosk() }, onSync = { syncNow() }, onStaffExit = { staffExit() }, onHelp = { openHelp() })
         support = SupportView(
             this,
             revoked = { graph.store.revoked },
@@ -85,7 +90,8 @@ class HomeActivity : AppCompatActivity() {
             onReturn = { Kiosk.launch(this, graph.policy()) },
             onLockNow = { SupportSession.end(this) },
             onExtend = { SupportSession.extend(this); route() },
-            onDeviceDetails = { if (SupportSession.isActive(this)) startActivity(Intent(this, DeviceDetailsActivity::class.java)) },
+            onDeviceDetails = { if (Kiosk.unlockedNow(this)) startActivity(Intent(this, DeviceDetailsActivity::class.java)) },
+            onHelp = { openHelp() },
         )
         for (v in listOf(statusPage, setup.view, panel.view, support.view)) {
             v.visibility = View.GONE
@@ -102,6 +108,7 @@ class HomeActivity : AppCompatActivity() {
         root.addView(zone, FrameLayout.LayoutParams(size, size, Gravity.BOTTOM or Gravity.END))
         setContentView(root)
 
+        graph.network.start()
         consumeIntent(intent)
         maybeShowSplash()
     }
@@ -191,6 +198,25 @@ class HomeActivity : AppCompatActivity() {
         panel.say("Syncing…")
     }
 
+    private fun openHelp() {
+        startActivity(Intent(this, HelpActivity::class.java), Kiosk.startOptions(this))
+    }
+
+    private fun openWifiPanel() {
+        startActivity(Intent(this, company.moonlit.agent.wifi.WifiPanelActivity::class.java), Kiosk.startOptions(this))
+    }
+
+    /** Setup's "Check now": shows the connectivity state (never silent when offline), re-validates it and wakes the install loop. */
+    private fun checkConnectivityNow() {
+        val net = graph.network
+        net.recheck()
+        val s = net.snapshot()
+        val text = Connectivity.describe(s.state, s.ssid)
+        setup.say(if (s.state == ConnState.ONLINE) "$text. Checking again…" else "$text. Trying again…")
+        KioskSetup.wake.trySend(Unit)
+        AgentService.requestSync(this)
+    }
+
     private fun backToKiosk() {
         panelOpen = false
         forceRelaunch = true
@@ -231,6 +257,7 @@ class HomeActivity : AppCompatActivity() {
             panelOpen = panelOpen,
             kioskLaunchedAt = KioskState.kioskLaunchedAt,
             nowMs = now,
+            openHome = policy?.isOpenHome == true,
         )
         forceRelaunch = false
         if (r != HomeRoute.PANEL) panelOpen = false
@@ -256,6 +283,12 @@ class HomeActivity : AppCompatActivity() {
                     support.render(left, SupportTiming.unlockedText(who, store.supportUntil), now)
                     handler.postDelayed(routeRunnable, 1_000)
                 }
+            }
+            HomeRoute.OPEN_HOME -> {
+                show(support.view)
+                runCatching { stopLockTask() }
+                support.renderOpen(now)
+                handler.postDelayed(routeRunnable, 5_000)
             }
             HomeRoute.PANEL -> {
                 if (!panelOpen) {
