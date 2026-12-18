@@ -6,7 +6,7 @@ import { errorResponse, jsonResponse } from "./lib/http";
 import { rejectSecretKeys } from "./lib/validate";
 import { downloadHttp, preflight, uploadHttp } from "./files";
 import { ops } from "./rpc";
-import { ackHttp, appsHttp, commandsHttp, deviceInfoHttp, heartbeatHttp, policyHttp, registerHttp } from "./agent/http";
+import { ackHttp, appsHttp, commandsHttp, deviceInfoHttp, heartbeatHttp, helpHttp, policyHttp, registerHttp } from "./agent/http";
 import { extHttp } from "./ext";
 import { mdmPubsub } from "./mdm/pubsub";
 
@@ -76,6 +76,7 @@ http.route({ path: "/agent/v1/commands", method: "GET", handler: commandsHttp })
 http.route({ path: "/agent/v1/commands/ack", method: "POST", handler: ackHttp });
 http.route({ path: "/agent/v1/policy", method: "GET", handler: policyHttp });
 http.route({ path: "/agent/v1/device-info", method: "GET", handler: deviceInfoHttp });
+http.route({ path: "/agent/v1/help", method: "POST", handler: helpHttp });
 http.route({ pathPrefix: "/agent/v1/apps/", method: "GET", handler: appsHttp });
 
 export default http;

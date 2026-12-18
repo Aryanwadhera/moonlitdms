@@ -79,18 +79,19 @@ Conventions:
 ### Devices
 
 - **`devices.list`**
-  - args: `{ status?, type?, purpose?, locationId?, assigneeSub?, search?, includeRetired?, cursor?, limit? }`. `search` matches asset tag, serial, name, IMEI or phone number.
+  - args: `{ status?, type?, purpose?, locationId?, assigneeSub?, clientId?, search?, includeRetired?, cursor?, limit? }`. `search` matches asset tag, serial, name, IMEI or phone number.
   - returns: `{ items: DeviceSummary[], cursor?: string }`
   - `DeviceSummary` fields:
-    - `_id`, `assetTag`, `name`, `type`, `make?`, `model?`, `serial`, `status`, `purpose`, `location?: {_id,name}`, `assigneeName?`, `assigneeTeam?`, `warrantyEnd?`
+    - `_id`, `assetTag`, `name`, `type`, `make?`, `model?`, `serial`, `status`, `purpose`, `location?: {_id,name}`, `assigneeName?`, `assigneeTeam?`, `clientId?`, `clientName?`, `warrantyEnd?`
     - `insurance?: { insurer, status, endDate? }` (active row only)
     - `dataPlan?: { provider, phoneNumber?, status }` (first active data plan)
     - `mdm?: { lastSeenAt?, policyCompliant?, batteryPct? }` (Phase 2)
 - **`devices.get`**
   - args: `{ deviceId }`
-  - returns `DeviceDetail`: every device field, plus `location?`, `insurance: Insurance[]` (newest first, `policyNumberLast4` only), `claims: Claim[]`, `connections: Connection[]` (`iccidLast4` only), `files: FileMeta[]`, `mdm?: Snapshot`, and `passport?`. It also returns `supportPinSet` (boolean: the live agent has a device-specific support PIN; the hash is never returned), `exitCodeCount` (the device's location's store exit codes), and `awaitingReenrollUntil?` (epoch ms): set by an approved `reenroll`, it is the end of the 24-hour window in which a new agent may enroll for this device.
+  - returns `DeviceDetail`: every device field, plus `location?`, `insurance: Insurance[]` (newest first, `policyNumberLast4` only), `claims: Claim[]`, `connections: Connection[]` (`iccidLast4` only), `files: FileMeta[]`, `mdm?: Snapshot`, and `passport?`. It also returns `openHelpRequests` (number of open `help.*` requests from this device), `clientId?` and `clientName?` (the assigned MyMoonlit client), `supportPinSet` (boolean: the live agent has a device-specific support PIN; the hash is never returned), `exitCodeCount` (the device's location's store exit codes), and `awaitingReenrollUntil?` (epoch ms): set by an approved `reenroll`, it is the end of the 24-hour window in which a new agent may enroll for this device.
 - **`devices.create`**
-  - args: device fields. **Required:** `name`, `type`, `serial`, `purpose`. Optional: `status` (default `in_stock`), `make`, `model`, `imei`, `imei2`, `wifiMac`, `ethernetMac`, `osName`, `locationId`, `assigneeSub`, `assigneeName`, `assigneeTeam`, `purposeNote`, the purchase and warranty fields, and `notes`.
+  - args: device fields. **Required:** `name`, `type`, `serial`, `purpose`. Optional: `status` (default `in_stock`), `make`, `model`, `imei`, `imei2`, `wifiMac`, `ethernetMac`, `osName`, `locationId`, `assigneeSub`, `assigneeName`, `assigneeTeam`, `clientId`, `clientName`, `purposeNote`, the purchase and warranty fields, and `notes`.
+  - **Client assignment.** `clientId` is a MyMoonlit client id (1 to 64 letters or digits, `/^[a-z0-9]+$/i`); `clientName` is its display snapshot (up to 120 characters) and needs a `clientId` (`VALIDATION` otherwise, also when an update would leave a name without an id). Team members keep using `assigneeSub`. `devices.update` clears them with `null` (clear both together). Audit `meta.fields` lists the field names only.
   - Generates `assetTag` (`ML-0001`, …). Returns `{ deviceId, assetTag }`.
   - Fails with `CONFLICT` if the serial or IMEI belongs to a non-retired device.
 - **`devices.update`**
@@ -109,13 +110,16 @@ Conventions:
 
 ### Locations
 
-- **`locations.list`**: args `{ includeArchived? }`. Each item includes `deviceCount`.
+- **`locations.list`**: args `{ includeArchived? }`. Each item includes `deviceCount`, `exitCodeCount` and `wifiNetworks: [{ id, ssid, security, hidden, hasPassword }]` (never a password).
+- **`locations.get`**: args `{ locationId }`. Same shape as one `locations.list` item.
 - **`locations.create`**: args `{ name, kind, address?, passportBusinessId?, passportLocationId?, notes? }`.
 - **`locations.update`**: args `{ locationId, patch }`.
 - **`locations.archive`**: args `{ locationId }`. Fails with `CONFLICT` if non-retired devices are still there.
 - **`locations.exitCodes.list`**: args `{ locationId }`. Returns `[{ id, label, createdAt }]`, never salt or hash. (`locations.list` items carry only `exitCodeCount`.)
 - **`locations.exitCodes.set`**: args `{ locationId, label, pin, phrase }`. **Protective**: portal only, admin; `phrase` must equal the location's name exactly. `label` is 1..40 characters; `pin` is `{ alg: "pbkdf2-sha256", iterations >= 100000, salt, hash }` (salt 16 bytes, hash 32 bytes, base64url without padding), computed by MyMoonlit; any other shape fails with `VALIDATION`. Adds a code, or replaces the one with the same label (case-insensitive, keeps its `id`). A 6th code fails with `CONFLICT`. Returns `{ id, replaced }`. Audit `location.exitCode.set` (label only).
 - **`locations.exitCodes.remove`**: args `{ locationId, id, phrase }`. Protective, same rules. Audit `location.exitCode.remove`. Both set and remove bump the policy version of every non-retired agent device at the location.
+- **`locations.wifi.set`**: args `{ locationId, id?, ssid, security: "open" | "wpa2" | "wpa3", hidden?, password? }`. **Protective-like**: portal only (`via: "portal"`, an API key gets `FORBIDDEN`), admin. Adds a network, or replaces the one with that `id` (`NOT_FOUND` for an unknown id). `ssid` is 1..32 characters and unique within the location (`CONFLICT`). `password` is 8..63 characters and required for `wpa2` / `wpa3`, except when replacing a secured network (by `id`) with no new password: the stored one is kept. An `open` network refuses a password (`VALIDATION`). Maximum 5 networks per location (`CONFLICT`). Passwords are stored **sealed** (like policy numbers) and no RPC returns them. Returns `{ id, replaced }`. Audit `location.wifi.set` with `meta { ssid, security, hidden, passwordChanged, replaced }` (never the password). Bumps the policy version of every non-retired agent device at the location, so tablets refetch.
+- **`locations.wifi.remove`**: args `{ locationId, id }`. Same tier. Audit `location.wifi.remove` (`meta { ssid }`); bumps the policy version. Returns `{ ok: true }`.
 
 ### Insurance (per device)
 
@@ -183,6 +187,9 @@ Ticket redemption, called by the browser:
   - returns `{ qrPayload: string, expiresAt }`. The payload is **not stored**: the UI renders it once and then discards it.
 - **`mdm.enroll.revoke`**: args `{ enrollmentId }`.
 - **`mdm.snapshot.get`**: args `{ deviceId }`.
+- **`mdm.live.start`**: args `{ deviceId }`. **Safe tier** (any staff admin, portal or an API key with `commands:safe`). Sets the agent's `liveUntil = max(liveUntil, now + 10 min)` and returns `{ liveUntil }` (epoch ms). `CONFLICT` for a device without a live agent or a retired one. Audit `mdm.live.start`, at most once per 10 minutes per device. MyMoonlit calls it when a device page opens (and again about every 5 minutes while it stays open). Every `mdm.command.request` for a device also raises `liveUntil` to at least now + 3 min. While live, the agent polls `/agent/v1/commands` every 2 s and heartbeats every 10 s (docs/AGENT.md section 5).
+- **`help.list`**: args `{ status?: "open" | "resolved", deviceId?, limit? }` (limit 1..100, default 50). Returns `{ items }`, newest first: `{ _id, _creationTime, deviceId, assetTag, locationName?, category: "device" | "app" | "network" | "other", message?, contactName?, contactPhone?, status, createdAt, resolvedAt?, resolvedBySub?, resolvedByName?, resolveNote? }`.
+- **`help.resolve`**: args `{ id, note? }` (note up to 200 characters). Any staff admin. `CONFLICT` when already resolved. Audit `help.resolve` on the device timeline (`meta { category, hasNote }`).
 - **`mdm.unmatched.list`** / **`mdm.unmatched.resolve`**: args `{ id, deviceId | "ignore" }`.
 - **Commands (every provider: `agent`, `amapi`, `fake`).** The tiers and the approval rule are in `docs/AGENT.md` section 2, and the server enforces them.
   - **`mdm.command.request`**
@@ -212,7 +219,7 @@ Ticket redemption, called by the browser:
     - `wipe` params: `{ afterStatus: "retired" | "in_stock", storeClosedOrLost?, wipeExternal? }`.
 - **Agent enrollment and catalog** (provider `agent`):
   - **`agent.enroll.create`**
-    - args: `{ deviceId?, purpose?, policyKey?, supportPin?, phrase? }` (`policyKey` defaults to `passport-kiosk-agent-v1`, `purpose` to `passport_kiosk`).
+    - args: `{ deviceId?, purpose?, policyKey?, supportPin?, phrase? }` (`policyKey` defaults to `moonlit-demo-agent-v1` when `purpose` is `demo`, else to `passport-kiosk-agent-v1`; `purpose` defaults to `passport_kiosk`).
     - **Tier `standard`, portal only** (`via: "portal"`, else `FORBIDDEN`): a token can bind a device. When `deviceId` is given, `phrase` must equal the asset tag (`VALIDATION` otherwise). A token for an asset that already has a live agent still cannot replace it (see `reenroll`).
     - `supportPin` is the device's initial support PIN, `{ alg, iterations, salt, hash }` as for `reset_unlock_pin`. Without it the device's support exit is disabled.
     - returns `{ enrollmentId, qrPayload, adbSteps, expiresAt }`. `qrPayload` is a JSON string (docs/AGENT.md section 3). Shown once and never stored; only a hash of the token is kept. `VALIDATION` when no stable agent release exists.
@@ -230,18 +237,18 @@ Ticket redemption, called by the browser:
   - Uploading, finalizing and releasing a **new version of an app that has an active version** is `standard`. **Adding a new package**, or changing the agent's own signing cert, is `destructive`, so it goes through approval.
 - **Policies** (agent):
   - **`agent.policy.list`** / **`agent.policy.get`**: args `{ key }`.
-  - **`agent.policy.propose`**: args `{ key, body, reason }`. Creates a destructive `policy_change` request that waits for approval (portal only). Approving it bumps the version; every device on that policy sees the new `policyVersion` on its next heartbeat. Unknown top-level body fields are refused, and so is `adminUnlockPinHash`: the support PIN is per device, not part of a policy. `kiosk.fallbackUrl` is deprecated (ignored by agent >= 1.1.0, not in new seeds) but still accepted: it must be `https` with a host in `AGENT_KIOSK_URL_HOSTS` (comma-separated, default `app.passportos.co`), else `VALIDATION`. `agent.policy.list` / `get` never return a PIN. A new key is allowed (version 1 on approval).
+  - **`agent.policy.propose`**: args `{ key, body, reason }`. Creates a destructive `policy_change` request that waits for approval (portal only). Approving it bumps the version; every device on that policy sees the new `policyVersion` on its next heartbeat. Unknown top-level body fields are refused, and so is `adminUnlockPinHash`: the support PIN is per device, not part of a policy. `kiosk.fallbackUrl` is deprecated (ignored by agent >= 1.1.0, not in new seeds) but still accepted: it must be `https` with a host in `AGENT_KIOSK_URL_HOSTS` (comma-separated, default `app.passportos.co`), else `VALIDATION`. `agent.policy.list` / `get` never return a PIN. A new key is allowed (version 1 on approval). Two policies are seeded: `passport-kiosk-agent-v1` (Store Lock) and `moonlit-demo-agent-v1` ("Demo (open)"); the body fields `apps` and `moonlitWallpaper` are described in `docs/AGENT.md` section 7. The one-time internal mutation `agent/migrations:addLockdownFields` adds `apps` and `moonlitWallpaper` to an already-seeded store policy and bumps its version (audit `agent.policy.migrate`, actor `system`).
   - **`agent.policy.assign`**: args `{ deviceId, key }`. `standard` (returns `{ status: "done" }`) only while the device is **fresh**, decided on the server: no policy was ever assigned to it **and** its agent registered less than 30 minutes ago (what the device reports, such as `policyVersionApplied`, plays no part). Otherwise `destructive` (returns `awaiting_approval`; the approver types the asset tag).
 - **API keys** (portal only):
   - **`apiKeys.create`**: args `{ name, scopes, expiresAt? }`. Returns `{ key }`, shown **once**.
   - **`apiKeys.list`** / **`apiKeys.revoke`**: args `{ keyId }`. `create` and `revoke` need `via: "portal"`. A key is `mdk_<8 hex>_<43 base64url>`.
   - Automation uses `POST /api/v1/ext` with `Authorization: Bearer mdk_...` and `{ op, args }` (allowlist in `docs/AGENT.md` section 6; `agent.command.issue` takes `{ deviceId, type, params?, reason? }`). Denied ops are `FORBIDDEN`.
-  - **Field limits (`inventory:write`).** `devices.update` through a key may patch only: `name`, `make`, `model`, `locationId`, `assigneeSub`, `assigneeName`, `assigneeTeam`, `purpose`, `purposeNote`, `notes`, `purchaseDate`, `vendor`, `priceCents`, `currency`, `orderRef`, `warrantyEnd`, `warrantyProvider`, `warrantyNotes`. Any other field (`status`, `serial`, `imei`, `imei2`, `wifiMac`, `ethernetMac`, `type`, `osName`, any `mdm*` or `passport*`) is `FORBIDDEN` and nothing is applied. `devices.create` through a key always creates the device with `status: "in_stock"` (a given status is overridden) and refuses `mdm*` / `passport*` fields with `FORBIDDEN`. Portal calls are not limited.
+  - **Field limits (`inventory:write`).** `devices.update` through a key may patch only: `name`, `make`, `model`, `locationId`, `assigneeSub`, `assigneeName`, `assigneeTeam`, `purpose`, `clientId`, `clientName`, `purposeNote`, `notes`, `purchaseDate`, `vendor`, `priceCents`, `currency`, `orderRef`, `warrantyEnd`, `warrantyProvider`, `warrantyNotes`. Any other field (`status`, `serial`, `imei`, `imei2`, `wifiMac`, `ethernetMac`, `type`, `osName`, any `mdm*` or `passport*`) is `FORBIDDEN` and nothing is applied. `devices.create` through a key always creates the device with `status: "in_stock"` (a given status is overridden) and refuses `mdm*` / `passport*` fields with `FORBIDDEN`. Portal calls are not limited.
 - **RPC token additions** (section 1):
   - `via: "portal"` (required for protective and destructive ops and for approvals).
   - `soleAdmin?: boolean`: MyMoonlit sets it to true only when the actor is `staff_owner` and no other active `staff_owner` or `staff_admin` exists.
 
-Device endpoints (`/agent/v1/*`) are not RPC: they are specified in `docs/AGENT.md` sections 4 and 5 (including `GET /agent/v1/device-info`, the read-only, device-authenticated summary of the tablet's own record that agent >= 1.3.0 shows while unlocked: last-4 values only, no money, notes or files). Precision: `serverTime` is in every response, errors included; the app catalog route returns `sha256` and `signingCertSha256` as lowercase hex; a GET's `bh` is the hash of the empty string (an empty `bh` is also accepted).
+Device endpoints (`/agent/v1/*`) are not RPC: they are specified in `docs/AGENT.md` sections 4 and 5 (including `POST /agent/v1/help`, the tablet's "Contact Moonlit" request, and `GET /agent/v1/device-info`, the read-only, device-authenticated summary of the tablet's own record that agent >= 1.3.0 shows while unlocked: last-4 values only, no money, notes or files). Precision: `serverTime` is in every response, errors included; the app catalog route returns `sha256` and `signingCertSha256` as lowercase hex; a GET's `bh` is the hash of the empty string (an empty `bh` is also accepted).
 
 MDM webhook (not part of the RPC): `POST /mdm/pubsub`. It accepts Google Pub/Sub push with a Google-signed OIDC token, whose audience is `AMAPI_PUBSUB_AUDIENCE` and whose email is `AMAPI_PUBSUB_SERVICE_ACCOUNT`.
 

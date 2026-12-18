@@ -122,6 +122,25 @@ export const policyHttp = httpAction(async (ctx, request) => {
   }
 });
 
+export const helpHttp = httpAction(async (ctx, request) => {
+  try {
+    const raw = await request.text();
+    if (raw.length > MAX_BODY) fail("VALIDATION", "Body is too large");
+    const id = await verifyAgent(ctx, request, raw);
+    const b = parseJson(raw);
+    const r = await ctx.runMutation(internal.agent.help.create, {
+      agentDeviceId: id,
+      category: b.category,
+      message: b.message,
+      contactName: b.contactName,
+      contactPhone: b.contactPhone,
+    });
+    return ok(r);
+  } catch (e) {
+    return failure(e, "agent.help");
+  }
+});
+
 export const deviceInfoHttp = httpAction(async (ctx, request) => {
   try {
     const id = await verifyAgent(ctx, request, await request.text());

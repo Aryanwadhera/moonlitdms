@@ -47,22 +47,45 @@ export function buildAgentPolicy(): Record<string, unknown> {
     reportLocation: false,
     heartbeatSeconds: 60,
     pollSeconds: 15,
+    apps: { mode: "allowlist", allow: [], removeUnlisted: true },
+    moonlitWallpaper: true,
   };
 }
 
-/** Inserts passport-kiosk-agent-v1 if missing. Idempotent. */
+export const DEMO_AGENT_POLICY_KEY = "moonlit-demo-agent-v1";
+
+/** Demo tablets: no Store Lock, the agent home is the app grid, any app may be installed. */
+export function buildDemoPolicy(): Record<string, unknown> {
+  return {
+    apps: { mode: "open" },
+    moonlitWallpaper: true,
+    statusBarDisabled: false,
+    keyguardDisabled: true,
+    stayOnWhilePluggedIn: true,
+    restrictions: ["no_factory_reset", "no_add_user", "no_install_unknown_sources"],
+    heartbeatSeconds: 60,
+    pollSeconds: 15,
+  };
+}
+
+/** Inserts the default (Store Lock) and the demo policy if missing. Idempotent. */
 export async function ensureAgentPolicySeeded(ctx: MutationCtx): Promise<void> {
-  const existing = await ctx.db.query("agentPolicies").withIndex("by_key", (q) => q.eq("key", DEFAULT_AGENT_POLICY_KEY)).first();
-  if (existing) return;
-  const body = buildAgentPolicy();
-  const fallbackUrl = (body.kiosk as { fallbackUrl?: string }).fallbackUrl; // deprecated: not in the default seed
-  if (fallbackUrl !== undefined) assertKioskFallbackUrl(fallbackUrl);
-  await ctx.db.insert("agentPolicies", {
-    key: DEFAULT_AGENT_POLICY_KEY,
-    displayName: "Passport kiosk (Moonlit Agent)",
-    body,
-    version: 1,
-    updatedBySub: "system",
-    updatedAt: Date.now(),
-  });
+  const seeds: { key: string; displayName: string; body: Record<string, unknown> }[] = [
+    { key: DEFAULT_AGENT_POLICY_KEY, displayName: "Passport kiosk (Moonlit Agent)", body: buildAgentPolicy() },
+    { key: DEMO_AGENT_POLICY_KEY, displayName: "Demo (open)", body: buildDemoPolicy() },
+  ];
+  for (const s of seeds) {
+    const existing = await ctx.db.query("agentPolicies").withIndex("by_key", (q) => q.eq("key", s.key)).first();
+    if (existing) continue;
+    const fallbackUrl = (s.body.kiosk as { fallbackUrl?: string } | undefined)?.fallbackUrl; // deprecated: not in the seeds
+    if (fallbackUrl !== undefined) assertKioskFallbackUrl(fallbackUrl);
+    await ctx.db.insert("agentPolicies", { key: s.key, displayName: s.displayName, body: s.body, version: 1, updatedBySub: "system", updatedAt: Date.now() });
+  }
+}
+
+/** The agent's live mode: raises liveUntil to at least now + ms, never lowers it. Returns the new value. */
+export async function extendLive(ctx: MutationCtx, ad: Doc<"agentDevices">, ms: number, now = Date.now()): Promise<number> {
+  const until = Math.max(ad.liveUntil ?? 0, now + ms);
+  if (until !== ad.liveUntil) await ctx.db.patch(ad._id, { liveUntil: until });
+  return until;
 }

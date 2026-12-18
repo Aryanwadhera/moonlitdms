@@ -20,7 +20,12 @@ const KEYS = new Set([
   "reportLocation",
   "heartbeatSeconds",
   "pollSeconds",
+  "apps",
+  "moonlitWallpaper",
 ]);
+
+const PACKAGE_RE = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$/;
+export const MAX_ALLOWED_APPS = 100;
 
 const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
 const intIn = (x: unknown, lo: number, hi: number) => typeof x === "number" && Number.isInteger(x) && x >= lo && x <= hi;
@@ -46,7 +51,18 @@ export function validatePolicyBody(body: unknown): Record<string, unknown> {
   if (b.restrictions !== undefined && (!Array.isArray(b.restrictions) || b.restrictions.length > 60 || b.restrictions.some((r) => typeof r !== "string" || r.length > 60))) {
     fail("VALIDATION", "restrictions must be a list of restriction names");
   }
-  for (const k of ["keyguardDisabled", "statusBarDisabled", "stayOnWhilePluggedIn", "reportLocation"]) {
+  if (b.apps !== undefined) {
+    const a = b.apps;
+    if (!isObj(a)) return fail("VALIDATION", "apps must be an object with a mode");
+    for (const k of Object.keys(a)) if (k !== "mode" && k !== "allow" && k !== "removeUnlisted") fail("VALIDATION", `Unknown apps field: ${k}`);
+    if (a.mode !== "allowlist" && a.mode !== "open") fail("VALIDATION", 'apps.mode must be "allowlist" or "open"');
+    if (a.allow !== undefined) {
+      if (!Array.isArray(a.allow) || a.allow.length > MAX_ALLOWED_APPS) fail("VALIDATION", `apps.allow must be a list of at most ${MAX_ALLOWED_APPS} package names`);
+      if (a.allow.some((p) => typeof p !== "string" || p.length > 200 || !PACKAGE_RE.test(p))) fail("VALIDATION", "apps.allow must contain valid Android package names");
+    }
+    if (a.removeUnlisted !== undefined && typeof a.removeUnlisted !== "boolean") fail("VALIDATION", "apps.removeUnlisted must be true or false");
+  }
+  for (const k of ["keyguardDisabled", "statusBarDisabled", "stayOnWhilePluggedIn", "reportLocation", "moonlitWallpaper"]) {
     if (b[k] !== undefined && typeof b[k] !== "boolean") fail("VALIDATION", `${k} must be true or false`);
   }
   if (b.heartbeatSeconds !== undefined && !intIn(b.heartbeatSeconds, 15, 3600)) fail("VALIDATION", "heartbeatSeconds must be 15 to 3600");

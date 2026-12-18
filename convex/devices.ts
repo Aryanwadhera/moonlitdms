@@ -24,6 +24,8 @@ const optionalDeviceFields = {
   assigneeSub: v.string(),
   assigneeName: v.string(),
   assigneeTeam: v.string(),
+  clientId: v.string(),
+  clientName: v.string(),
   purposeNote: v.string(),
   purchaseDate: v.number(),
   vendor: v.string(),
@@ -98,6 +100,15 @@ async function assertUnique(
   }
 }
 
+const CLIENT_ID_RE = /^[a-z0-9]+$/i;
+
+/** clientId: a MyMoonlit client id (<= 64 alphanumerics). clientName: its display snapshot (<= 120) and needs a clientId. */
+function checkClient(clientId: string | null | undefined, clientName: string | null | undefined) {
+  if (typeof clientId === "string" && (clientId.length > 64 || !CLIENT_ID_RE.test(clientId))) fail("VALIDATION", "clientId must be 1 to 64 letters or digits");
+  if (typeof clientName === "string" && clientName.length > 120) fail("VALIDATION", "clientName is too long (max 120 characters)");
+  if (typeof clientName === "string" && !clientId) fail("VALIDATION", "clientName needs a clientId");
+}
+
 async function assertLocation(ctx: QueryCtx, id: Id<"deviceLocations">) {
   const loc = await ctx.db.get(id);
   if (!loc || loc.archivedAt) fail("NOT_FOUND", "Location not found");
@@ -125,6 +136,7 @@ async function validateNew(ctx: QueryCtx, a: CreateArgs, seen?: { serials: Set<s
   if (!name) fail("VALIDATION", "Name is required");
   if (!serial) fail("VALIDATION", "Serial number is required");
   if (a.locationId) await assertLocation(ctx, a.locationId);
+  checkClient(a.clientId, a.clientName);
   const serialNorm = normSerial(serial);
   const imei = a.imei === undefined ? undefined : normImei(a.imei);
   const imei2 = a.imei2 === undefined ? undefined : normImei(a.imei2);
@@ -188,6 +200,8 @@ async function summarize(ctx: QueryCtx, d: Doc<"devices">, locations: Map<string
     location: location ?? undefined,
     assigneeName: d.assigneeName,
     assigneeTeam: d.assigneeTeam,
+    clientId: d.clientId,
+    clientName: d.clientName,
     warrantyEnd: d.warrantyEnd,
     insurance: insurance ? { insurer: insurance.insurer, status: insurance.status, endDate: insurance.endDate } : undefined,
     dataPlan: plan ? { provider: plan.provider, phoneNumber: plan.phoneNumber, status: plan.status } : undefined,
@@ -204,6 +218,7 @@ export const list = internalQuery({
       purpose: v.optional(vDevicePurpose),
       locationId: v.optional(v.id("deviceLocations")),
       assigneeSub: v.optional(v.string()),
+      clientId: v.optional(v.string()),
       search: v.optional(v.string()),
       includeRetired: v.optional(v.boolean()),
       cursor: v.optional(v.string()),
@@ -219,6 +234,7 @@ export const list = internalQuery({
     let rows: Doc<"devices">[];
     if (a.status) rows = await ctx.db.query("devices").withIndex("by_status", (q) => q.eq("status", a.status!)).order("asc").take(SCAN_CAP + 1);
     else if (a.locationId) rows = await ctx.db.query("devices").withIndex("by_location", (q) => q.eq("locationId", a.locationId!)).order("asc").take(SCAN_CAP + 1);
+    else if (a.clientId) rows = await ctx.db.query("devices").withIndex("by_client", (q) => q.eq("clientId", a.clientId!)).order("asc").take(SCAN_CAP + 1);
     else if (a.assigneeSub) rows = await ctx.db.query("devices").withIndex("by_assignee", (q) => q.eq("assigneeSub", a.assigneeSub!)).order("asc").take(SCAN_CAP + 1);
     else rows = await ctx.db.query("devices").order("asc").take(SCAN_CAP + 1);
     assertWithinCap(rows, SCAN_CAP);
@@ -228,6 +244,7 @@ export const list = internalQuery({
     if (a.purpose) rows = rows.filter((d) => d.purpose === a.purpose);
     if (a.locationId) rows = rows.filter((d) => d.locationId === a.locationId);
     if (a.assigneeSub) rows = rows.filter((d) => d.assigneeSub === a.assigneeSub);
+    if (a.clientId) rows = rows.filter((d) => d.clientId === a.clientId);
 
     const q = a.search?.trim().toLowerCase();
     if (q) {
@@ -268,6 +285,7 @@ export const get = internalQuery({
     const snap = await ctx.db.query("mdmSnapshots").withIndex("by_device", (q) => q.eq("deviceId", d._id)).first();
     // Whether the live agent has a device-specific support PIN (never the hash itself).
     const agents = await ctx.db.query("agentDevices").withIndex("by_device", (q) => q.eq("deviceId", d._id)).collect();
+    const openHelpRequests = (await ctx.db.query("deviceHelpRequests").withIndex("by_device", (q) => q.eq("deviceId", d._id)).collect()).filter((r) => r.status === "open").length;
     const supportPinSet = agents.some((a) => a.revokedAt === undefined && a.supportPin !== undefined);
     const passport = d.passportStoreDeviceId
       ? {
@@ -298,6 +316,7 @@ export const get = internalQuery({
         })),
       mdm: snap ?? undefined,
       supportPinSet,
+      openHelpRequests,
       exitCodeCount: location?.exitCodes?.length ?? 0,
       passport,
     };
@@ -334,6 +353,12 @@ export const update = internalMutation({
     }
     for (const k of ["imei", "imei2"] as const) {
       if (typeof changes[k] === "string") changes[k] = normImei(changes[k] as string);
+    }
+    if ("clientId" in changes || "clientName" in changes) {
+      // The result must stay consistent: a clientName never exists without a clientId.
+      const nextId = "clientId" in changes ? (changes.clientId as string | undefined) : d.clientId;
+      const nextName = "clientName" in changes ? (changes.clientName as string | undefined) : d.clientName;
+      checkClient(nextId, nextName);
     }
     if (typeof changes.locationId === "string") await assertLocation(ctx, changes.locationId as Id<"deviceLocations">);
 
