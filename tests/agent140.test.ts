@@ -85,20 +85,20 @@ describe("seeds, migration and the demo default", () => {
     expect(await t.run((ctx) => ctx.db.query("agentPolicies").collect())).toHaveLength(2);
   });
 
-  it("migration patches an old store policy once, bumps the version and audits as system", async () => {
+  it("migration only PROPOSES the change (awaiting approval), never edits the policy, and is idempotent", async () => {
     const old = { kiosk: { mode: "single_app", package: "co.passportos.counter" }, restrictions: ["no_factory_reset"], heartbeatSeconds: 60 };
     await t.run((ctx) => ctx.db.insert("agentPolicies", { key: "passport-kiosk-agent-v1", displayName: "Passport kiosk", body: old, version: 3, updatedBySub: "x", updatedAt: 1 }));
     const r: any = await t.mutation(internal.agent.migrations.addLockdownFields, {});
-    expect(r).toEqual({ patched: true, version: 4, added: ["apps", "moonlitWallpaper"] });
+    expect(r).toMatchObject({ proposed: true, added: ["apps", "moonlitWallpaper"] });
     const p: any = await t.run((ctx) => ctx.db.query("agentPolicies").withIndex("by_key", (q) => q.eq("key", "passport-kiosk-agent-v1")).first());
-    expect(p.version).toBe(4);
-    expect(p.body).toMatchObject({ ...old, apps: { mode: "allowlist", allow: [], removeUnlisted: true }, moonlitWallpaper: true });
-    const e = await audits("agent.policy.migrate");
-    expect(e).toHaveLength(1);
-    expect(e[0].actorSub).toBe("system");
-    // second run: nothing to do
-    expect(await t.mutation(internal.agent.migrations.addLockdownFields, {})).toMatchObject({ patched: false, version: 4 });
-    expect(await audits("agent.policy.migrate")).toHaveLength(1);
+    expect(p.version).toBe(3);
+    expect(p.body).toEqual(old);
+    const c: any = await t.run((ctx) => ctx.db.get(r.commandId));
+    expect(c).toMatchObject({ type: "policy_change", tier: "destructive", status: "awaiting_approval", targetKey: "passport-kiosk-agent-v1", requestedBySub: "system" });
+    expect(c.params.body).toMatchObject({ ...old, apps: { mode: "allowlist", allow: [], removeUnlisted: true }, moonlitWallpaper: true });
+    expect(c.params.changedKeys.sort()).toEqual(["apps", "moonlitWallpaper"]);
+    // second run while pending: no duplicate proposal
+    expect(await t.mutation(internal.agent.migrations.addLockdownFields, {})).toMatchObject({ proposed: false, reason: "already_pending" });
   });
 
   it("migration keeps keys an admin already set", async () => {
@@ -107,8 +107,8 @@ describe("seeds, migration and the demo default", () => {
     );
     const r: any = await t.mutation(internal.agent.migrations.addLockdownFields, {});
     expect(r.added).toEqual(["moonlitWallpaper"]);
-    const p: any = await t.run((ctx) => ctx.db.query("agentPolicies").withIndex("by_key", (q) => q.eq("key", "passport-kiosk-agent-v1")).first());
-    expect(p.body.apps).toEqual({ mode: "open" });
+    const c: any = await t.run((ctx) => ctx.db.get(r.commandId));
+    expect(c.params.body.apps).toEqual({ mode: "open" });
   });
 
   it("a demo device with no policy gets the demo policy on register; others keep the default", async () => {
