@@ -260,8 +260,8 @@ internal class PageModel(
 )
 
 /**
- * The Device page (no PIN, read-only; agent >= 1.7.1), in the Moonlit design system: a white top bar (Moonlit › This
- * tablet, Contact Moonlit, Back to apps), a tinted header band with the tablet's name and three figures, then white cards:
+ * The Device page (no PIN, read-only; agent >= 1.7.1), in the Moonlit design system: a white top bar (the Moonlit Asset
+ * Management logo, Contact Moonlit, Back to apps), a tinted header band with the tablet's name and three figures, then white cards:
  * the tablet (a drawn tablet showing the app it runs, Sync now), its connections, Store Lock, and details. The Moonlit
  * staff entry is a quiet link at the bottom (only Moonlit uses it).
  */
@@ -296,11 +296,15 @@ internal class DevicePageView(
         val root = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Ui.CANVAS) }
 
         // Top bar.
-        val bar = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setBackgroundColor(Ui.CARD); setPadding(dp(24), 0, dp(16), 0) }
-        bar.addView(View(ctx).apply { background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Ui.ACCENT) } }, Ui.lp(dp(12), dp(12)) { rightMargin = dp(8) })
-        bar.addView(Ui.text(ctx, "Moonlit", 16f, Ui.INK, Ui.W.BOLD))
-        bar.addView(Ui.text(ctx, "›", 18f, Ui.FAINT), Ui.lp(Ui.WRAP, Ui.WRAP) { leftMargin = dp(12); rightMargin = dp(12) })
-        bar.addView(Ui.text(ctx, "This tablet", 15f, Ui.INK, Ui.W.SEMIBOLD), Ui.lp(0, Ui.WRAP, 1f))
+        val bar = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setBackgroundColor(Ui.CARD); setPadding(dp(40), 0, dp(24), 0) }
+        // The Moonlit Asset Management logo (dark ink for the light bar); the tablet's name is in the header band below.
+        bar.addView(ImageView(ctx).apply {
+            setImageResource(company.moonlit.agent.R.drawable.logo_asset_management_dark)
+            adjustViewBounds = true
+            scaleType = ImageView.ScaleType.FIT_START
+            contentDescription = "The Moonlit Company Asset Management"
+        }, Ui.lp(Ui.WRAP, dp(34)))
+        bar.addView(View(ctx), Ui.lp(0, 1, 1f))
         bar.addView(Ui.secondary(ctx, "Contact Moonlit") { onHelp() }, Ui.lp(Ui.WRAP, dp(40)) { rightMargin = dp(10) })
         bar.addView(back, Ui.lp(Ui.WRAP, dp(40)))
         root.addView(bar, Ui.lp(Ui.MATCH, dp(64)))
