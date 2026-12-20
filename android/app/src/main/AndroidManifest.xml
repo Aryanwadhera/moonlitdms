@@ -134,8 +134,6 @@
         <!-- Unlocked mode only: closes itself the moment the session ends. -->
         <activity android:name=".kiosk.DeviceDetailsActivity" android:exported="false" android:excludeFromRecents="true" />
         <activity android:name=".kiosk.PinActivity" android:exported="false" android:excludeFromRecents="true" />
-        <!-- Passport's Unlock and the bottom-edge swipe: Go to Home Screen / Lock this app. Never unlocks the tablet. -->
-        <activity android:name=".kiosk.AppSheetActivity" android:exported="false" android:excludeFromRecents="true" />
         <!-- Action notice: translucent, non-focusable banner on top of the kiosk app (lock-task permitted). -->
         <activity
             android:name=".kiosk.NoticeActivity"

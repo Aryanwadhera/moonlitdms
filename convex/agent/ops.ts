@@ -6,6 +6,8 @@ export const agentOps: OpRegistry = {
   "agent.enroll.create": { kind: "mutation", ref: internal.agent.enroll.create },
   "agent.enroll.revoke": { kind: "mutation", ref: internal.agent.enroll.revoke },
   "agent.catalog.list": { kind: "query", ref: internal.agent.catalog.list },
+  "agent.staffCode.get": { kind: "query", ref: internal.agent.staffCode.get },
+  "agent.staffCode.set": { kind: "mutation", ref: internal.agent.staffCode.set },
   "agent.catalog.createUpload": { kind: "mutation", ref: internal.agent.catalog.createUpload },
   "agent.catalog.finalize": { kind: "action", ref: internal.agent.catalogNode.finalize },
   "agent.catalog.setRelease": { kind: "mutation", ref: internal.agent.catalog.setRelease },

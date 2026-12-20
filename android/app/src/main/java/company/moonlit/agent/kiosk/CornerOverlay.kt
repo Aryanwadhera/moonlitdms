@@ -154,7 +154,8 @@ class CornerOverlay(private val ctx: Context) {
                     if (!fired && EdgeSwipe.isSwipeUp(ev.rawX - downX, ev.rawY - downY, distance)) {
                         fired = true
                         val g = ctx.graph
-                        if (EdgeSwipe.shouldOpen(!SupportSession.isActive(ctx), KioskState.agentScreenVisible, g.store.lostMode, Launcher.pinned(ctx) != null)) openAppSheet(ctx)
+                        val allowed = g.store.swipeToDrawer && Launcher.pinned(ctx) == null
+                        if (allowed && EdgeSwipe.shouldOpen(!SupportSession.isActive(ctx), KioskState.agentScreenVisible, g.store.lostMode, pinned = false)) goToDrawer(ctx)
                     }
                 }
             }
@@ -182,13 +183,9 @@ class CornerOverlay(private val ctx: Context) {
     companion object {
         const val CORNER_TARGET_OVER_APPS = false
 
-        /** The app sheet (Go to Home Screen / Lock this app). Never the tablet's unlock. */
-        fun openAppSheet(ctx: Context) {
-            if (KioskState.exitPromptOpen) return
-            KioskState.exitPromptOpen = true
-            runCatching {
-                ctx.startActivity(Intent(ctx, AppSheetActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), Kiosk.lockTaskOptions())
-            }.onFailure { KioskState.exitPromptOpen = false }
+        /** A swipe up from an app: straight to the Moonlit drawer, no code (agent >= 1.7.0). */
+        fun goToDrawer(ctx: Context) {
+            runCatching { ctx.startActivity(HomeActivity.relaunchIntent(ctx)) }
         }
     }
 

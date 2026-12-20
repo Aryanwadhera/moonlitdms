@@ -27,11 +27,11 @@ object SessionLogic {
     enum class Entry { FULL, TIMED }
 
     /**
-     * Which session a correct code opens. Full unlock opens only with the device PIN, and only when the last policy had
+     * Which session a correct staff code opens. Full unlock opens only with the device PIN or the Moonlit staff code, and only when the last policy had
      * `fullUnlock: true`. Store unlock codes (and the device PIN without the flag) keep opening the normal timed session.
      */
     fun entryFor(codeId: String, fullUnlockEnabled: Boolean): Entry =
-        if (fullUnlockEnabled && codeId == DEVICE_CODE_ID) Entry.FULL else Entry.TIMED
+        if (fullUnlockEnabled && (codeId == DEVICE_CODE_ID || codeId == CodeRoles.STAFF_ID)) Entry.FULL else Entry.TIMED
 
     /**
      * Whether the recorded session must end now. A timed session ends on timeout or a reboot (see [SupportTiming.shouldEnd]).

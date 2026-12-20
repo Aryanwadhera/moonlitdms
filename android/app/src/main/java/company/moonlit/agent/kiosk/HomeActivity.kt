@@ -81,7 +81,7 @@ class HomeActivity : AppCompatActivity() {
             onWifi = { openWifiPanel() },
             onHelp = { openHelp() },
         )
-        panel = DevicePageView(this, onBack = { backToKiosk() }, onSync = { syncNow() }, onUnlock = { staffExit() }, onShowAllApps = { askUnpin() }, onHelp = { openHelp() })
+        panel = DevicePageView(this, onBack = { backToKiosk() }, onSync = { syncNow() }, onUnlock = { staffExit() }, onShowAllApps = { askUnpin() }, onSettings = { openSettingsPin() }, onHelp = { openHelp() })
         drawer = DrawerView(
             this,
             onOpen = { pkg -> openApp(pkg) },
@@ -230,7 +230,12 @@ class HomeActivity : AppCompatActivity() {
 
     /** "Show all apps" on the Device page: an unlock code unpins the app. */
     private fun askUnpin() {
-        startActivity(Intent(this, PinActivity::class.java).putExtra(PinActivity.EXTRA_PURPOSE, PinActivity.PURPOSE_UNPIN), Kiosk.startOptions(this))
+        startActivity(Intent(this, PinActivity::class.java).putExtra(PinActivity.EXTRA_PURPOSE, PinActivity.PURPOSE_DRAWER), Kiosk.startOptions(this))
+    }
+
+    /** Store Lock settings (the swipe-up switch), behind a store or staff code. */
+    private fun openSettingsPin() {
+        startActivity(Intent(this, PinActivity::class.java).putExtra(PinActivity.EXTRA_PURPOSE, PinActivity.PURPOSE_SETTINGS), Kiosk.startOptions(this))
     }
 
     private fun staffExit() {

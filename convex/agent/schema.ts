@@ -106,6 +106,14 @@ export const agentTables = {
     updatedAt: v.number(),
   }).index("by_key", ["key"]),
 
+  // The Moonlit staff code (one row, key "default"): PBKDF2-SHA256 hash computed by MyMoonlit, never a plaintext code.
+  agentStaffCode: defineTable({
+    key: v.string(),
+    pin: vSupportPin,
+    updatedAt: v.number(),
+    updatedBySub: v.string(),
+  }).index("by_key", ["key"]),
+
   // "Contact Moonlit" requests from the tablet (POST /agent/v1/help).
   deviceHelpRequests: defineTable({
     deviceId: v.id("devices"),

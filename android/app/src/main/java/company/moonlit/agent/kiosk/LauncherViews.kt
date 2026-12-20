@@ -297,6 +297,7 @@ internal class DevicePageView(
     private val onSync: () -> Unit,
     private val onUnlock: () -> Unit,
     private val onShowAllApps: () -> Unit,
+    private val onSettings: () -> Unit,
     private val onHelp: () -> Unit,
 ) {
     private val ui = Handler(Looper.getMainLooper())
@@ -308,7 +309,7 @@ internal class DevicePageView(
     private val stats = GridLayout(ctx).apply { columnCount = 3 }
     private val message = Brand.text(ctx, "", 15f, Brand.MUTED, center = false)
     private val back = Brand.button(ctx, "Back", primary = true) { onBack() }.apply { textSize = 17f; maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
-    private val showAll = Brand.button(ctx, "Show all apps") { onShowAllApps() }
+    private val showAll = Brand.button(ctx, "Unlock this device") { onShowAllApps() }
     private var loading = false
     val view: View
 
@@ -325,10 +326,11 @@ internal class DevicePageView(
         val actions = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
         actions.addView(back, LinearLayout.LayoutParams(0, Brand.dp(ctx, 56), 1.4f).apply { rightMargin = Brand.dp(ctx, 8) })
         actions.addView(Brand.button(ctx, "Sync now") { onSync() }, LinearLayout.LayoutParams(0, Brand.dp(ctx, 56), 1f).apply { rightMargin = Brand.dp(ctx, 8) })
-        actions.addView(Brand.button(ctx, "Unlock") { onUnlock() }, LinearLayout.LayoutParams(0, Brand.dp(ctx, 56), 1f))
+        actions.addView(Brand.button(ctx, "Moonlit staff") { onUnlock() }, LinearLayout.LayoutParams(0, Brand.dp(ctx, 56), 1f))
         left.addView(actions, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Brand.dp(ctx, 22) })
         val actions2 = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
         actions2.addView(showAll, LinearLayout.LayoutParams(0, Brand.dp(ctx, 52), 1f).apply { rightMargin = Brand.dp(ctx, 8) })
+        actions2.addView(Brand.button(ctx, "Store Lock settings") { onSettings() }, LinearLayout.LayoutParams(0, Brand.dp(ctx, 52), 1f).apply { rightMargin = Brand.dp(ctx, 8) })
         actions2.addView(Brand.button(ctx, "Contact Moonlit") { onHelp() }, LinearLayout.LayoutParams(0, Brand.dp(ctx, 52), 1f))
         left.addView(actions2, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Brand.dp(ctx, 10) })
         left.addView(message, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Brand.dp(ctx, 10) })
@@ -354,7 +356,7 @@ internal class DevicePageView(
         back.text = label
     }
 
-    /** "Show all apps" only while an app is locked in. */
+    /** "Unlock this device" (store code, back to the drawer) only while an app is locked in. */
     fun setPinned(pinned: Boolean) {
         showAll.visibility = if (pinned) View.VISIBLE else View.GONE
     }
