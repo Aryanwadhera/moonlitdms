@@ -38,6 +38,8 @@ class CornerOverlay(private val ctx: Context) {
 
     @SuppressLint("ClickableViewAccessibility")
     fun show() {
+        // From 1.6.5 only the agent's own screens can unlock the tablet, so there is no unlock target over apps any more.
+        if (!CORNER_TARGET_OVER_APPS) return
         if (view != null || !Settings.canDrawOverlays(ctx)) return
         val size = (72 * ctx.resources.displayMetrics.density).toInt()
         val v = View(ctx)
@@ -152,7 +154,7 @@ class CornerOverlay(private val ctx: Context) {
                     if (!fired && EdgeSwipe.isSwipeUp(ev.rawX - downX, ev.rawY - downY, distance)) {
                         fired = true
                         val g = ctx.graph
-                        if (EdgeSwipe.shouldOpen(!SupportSession.isActive(ctx), KioskState.agentScreenVisible, g.store.lostMode)) openExitPrompt(ctx)
+                        if (EdgeSwipe.shouldOpen(!SupportSession.isActive(ctx), KioskState.agentScreenVisible, g.store.lostMode, Launcher.pinned(ctx) != null)) openAppSheet(ctx)
                     }
                 }
             }
@@ -178,15 +180,14 @@ class CornerOverlay(private val ctx: Context) {
     }
 
     companion object {
-        /** "Leave Store Lock": the code screen in exit mode, with the allowed apps to switch to (no code). */
-        fun openExitPrompt(ctx: Context) {
+        const val CORNER_TARGET_OVER_APPS = false
+
+        /** The app sheet (Go to Home Screen / Lock this app). Never the tablet's unlock. */
+        fun openAppSheet(ctx: Context) {
             if (KioskState.exitPromptOpen) return
             KioskState.exitPromptOpen = true
             runCatching {
-                ctx.startActivity(
-                    Intent(ctx, PinActivity::class.java).putExtra(PinActivity.EXTRA_PURPOSE, PinActivity.PURPOSE_EXIT).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    Kiosk.lockTaskOptions(),
-                )
+                ctx.startActivity(Intent(ctx, AppSheetActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), Kiosk.lockTaskOptions())
             }.onFailure { KioskState.exitPromptOpen = false }
         }
     }

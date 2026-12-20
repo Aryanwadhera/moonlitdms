@@ -346,14 +346,9 @@ class HomeActivity : AppCompatActivity() {
             HomeRoute.DRAWER -> {
                 val open = openPkg
                 openPkg = null
-                // Left an app without a code (Back out of it, or it closed): ask for the code, with the app switcher, instead of
-                // showing the drawer. Cancel goes back to that app.
-                if (open == null && EdgeSwipe.promptOnHome(!SupportSession.isActive(this), KioskState.frontPkg, KioskState.exitPromptOpen, pinned = false)) {
-                    showStatus("")
-                    CornerOverlay.openExitPrompt(this)
-                    return
-                }
                 show(drawer.view)
+                // The drawer is in front: no app is (Back out of an app lands here with no code).
+                KioskState.frontPkg = null
                 // Only while locked: an unlocked session routes to SUPPORT/FULL before this.
                 enterLockTaskIfNeeded()
                 drawer.render(now)
