@@ -118,3 +118,21 @@ object DevicePageLogic {
         return ((rssi + 100) * 4 / 45).coerceIn(0, 4)
     }
 }
+
+/**
+ * The assistant block (agent >= 1.6.1): the power-button double press (and long press) opens the voice assistant, which
+ * on these tablets is Gemini inside the Google app, asking staff to sign in. The agent hides those packages on every
+ * managed tablet, full unlock included, so the gesture does nothing. Only packages this agent hid are ever unhidden
+ * (on release).
+ */
+object AssistantBlock {
+    val PACKAGES: List<String> = listOf(
+        "com.google.android.apps.bard", // Gemini
+        "com.google.android.googlequicksearchbox", // Google app (hosts the Gemini/Assistant overlay)
+        "com.google.android.apps.googleassistant", // Assistant shortcut
+    )
+
+    /** What to hide now: every listed package that is installed and not hidden by us yet, never a Moonlit app. */
+    fun toHide(installed: (String) -> Boolean, alreadyHidden: Set<String>, keep: Set<String>): List<String> =
+        PACKAGES.filter { it !in alreadyHidden && it !in keep && installed(it) }
+}

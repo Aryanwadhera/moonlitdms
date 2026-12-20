@@ -178,3 +178,19 @@ class DevicePageLogicTest {
         assertEquals(2, DevicePageLogic.bars(-70))
     }
 }
+
+class AssistantBlockTest {
+    private val gemini = "com.google.android.apps.bard"
+    private val google = "com.google.android.googlequicksearchbox"
+
+    @Test fun hidesInstalledAssistantsNotYetHidden() {
+        val installed = setOf(gemini, google)
+        assertEquals(listOf(gemini, google), company.moonlit.agent.kiosk.AssistantBlock.toHide({ it in installed }, emptySet(), emptySet()))
+        assertEquals(listOf(google), company.moonlit.agent.kiosk.AssistantBlock.toHide({ it in installed }, setOf(gemini), emptySet()))
+    }
+
+    @Test fun neverHidesAMoonlitAppOrSomethingMissing() {
+        assertTrue(company.moonlit.agent.kiosk.AssistantBlock.toHide({ false }, emptySet(), emptySet()).isEmpty())
+        assertEquals(listOf(gemini), company.moonlit.agent.kiosk.AssistantBlock.toHide({ true }, emptySet(), setOf(google, "com.google.android.apps.googleassistant")))
+    }
+}

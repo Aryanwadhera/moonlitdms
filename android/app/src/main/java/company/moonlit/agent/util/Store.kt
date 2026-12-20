@@ -169,6 +169,11 @@ class AgentStore(private val kv: KvStore) {
         get() = jsonStrings(kv.getString("notifDeniedPackages")).toSet()
         set(v) = kv.putString("notifDeniedPackages", JSONArray(v.toList()).toString())
 
+    /** Packages this agent hid for the assistant block (Gemini, the Google app). Only these are ever unhidden. */
+    var hiddenAssistantPackages: Set<String>
+        get() = jsonStrings(kv.getString("hiddenAssistantPackages")).toSet()
+        set(v) = kv.putString("hiddenAssistantPackages", JSONArray(v.toList()).toString())
+
     /** Packages launched through the agent's grid or the switcher, newest first (max 8). */
     var recentApps: List<String>
         get() = jsonStrings(kv.getString("recentApps"))
@@ -288,7 +293,7 @@ class AgentStore(private val kv: KvStore) {
             "supportStartedAt", "supportBy", "supportCodesJson", "supportCodeId", "supportCodeLabel", "supportMinutes", "supportBootId", "pendingSupportSession",
             "suspendedPackages", "wallpaperAppliedVersion", "managedWifiSsids", "pushedWifiJson", "supportEmail", "supportPhone", "helpQueueJson",
             "moonlitDeviceId", "deviceSerial", "passportConfigHash", "issueShowing", "issueAt", "fullSession", "fullUnlockEnabled", "recentApps",
-            "pinnedPackage", "stockHomePkg", "notifDeniedPackages",
+            "pinnedPackage", "stockHomePkg", "notifDeniedPackages", "hiddenAssistantPackages",
         ).forEach { kv.putString(it, null) }
     }
 

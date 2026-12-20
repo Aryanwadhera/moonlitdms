@@ -229,6 +229,11 @@ class PolicyApplier(private val ctx: Context, private val store: AgentStore) {
         runCatching { dpm.setGlobalSetting(admin, Settings.Global.STAY_ON_WHILE_PLUGGED_IN, "0") }
         runCatching { dpm.clearPackagePersistentPreferredActivities(admin, ctx.packageName) }
         runCatching { store.stockHomePkg?.let { dpm.clearPackagePersistentPreferredActivities(admin, it) }; store.stockHomePkg = null }
+        // Unhide what the assistant block hid (only those).
+        runCatching {
+            for (pkg in store.hiddenAssistantPackages) dpm.setApplicationHidden(admin, pkg, false)
+            store.hiddenAssistantPackages = emptySet()
+        }
         // Give back every notification permission this agent denied (only those).
         runCatching {
             for (pkg in store.notifDeniedPackages) {

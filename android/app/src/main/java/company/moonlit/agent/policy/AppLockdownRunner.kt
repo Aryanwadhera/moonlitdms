@@ -9,6 +9,7 @@ import android.provider.Settings
 import company.moonlit.agent.admin.Dpm
 import company.moonlit.agent.commands.AppInstaller
 import company.moonlit.agent.kiosk.NotificationLockdown as NotificationLockdownRules
+import company.moonlit.agent.kiosk.AssistantBlock as AssistantBlockRules
 import company.moonlit.agent.util.AgentStore
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -29,6 +30,13 @@ class AppLockdownRunner(private val ctx: Context, private val store: AgentStore,
             throw e
         } catch (t: Throwable) {
             store.recordError("apps.lockdown_failed")
+        }
+        try {
+            runAssistantBlock(policy)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            store.recordError("apps.assistant_failed")
         }
         // Separate from the suspension so one failing never skips the other.
         try {
@@ -74,6 +82,27 @@ class AppLockdownRunner(private val ctx: Context, private val store: AgentStore,
             store.suspendedPackages = AppLockdown.trackedAfter(previous, plan, failedSuspend, failedUnsuspend, uninstalled)
         }
     }
+
+    /** Hides Gemini and the Google app so the power-button assistant gesture does nothing (see [AssistantBlockRules]). */
+    private fun runAssistantBlock(policy: Policy?) {
+        val pm = ctx.packageManager
+        val hidden = HashSet(store.hiddenAssistantPackages)
+        // Re-assert what we hid (an OTA or a Play update can bring a package back).
+        for (pkg in hidden.toList()) {
+            if (!isInstalledAny(pm, pkg)) { hidden.remove(pkg); continue }
+            runCatching { if (!d.dpm.isApplicationHidden(d.admin, pkg)) d.dpm.setApplicationHidden(d.admin, pkg, true) }
+        }
+        val keep = setOf(ctx.packageName) + store.catalogPackages + listOfNotNull(policy?.kiosk?.pkg)
+        for (pkg in AssistantBlockRules.toHide({ isInstalled(pm, it) }, hidden, keep)) {
+            val ok = runCatching { d.dpm.setApplicationHidden(d.admin, pkg, true) }.getOrDefault(false)
+            if (ok) hidden.add(pkg) else store.recordError("apps.assistant_hide_failed")
+        }
+        store.hiddenAssistantPackages = hidden
+    }
+
+    /** Installed, hidden or not. */
+    private fun isInstalledAny(pm: PackageManager, pkg: String) =
+        runCatching { pm.getPackageInfo(pkg, PackageManager.MATCH_UNINSTALLED_PACKAGES) }.isSuccess
 
     /**
      * The notification lockdown (Android 13+): outside the keep set, apps lose POST_NOTIFICATIONS on a locked-down
