@@ -12,6 +12,7 @@ import { DEVICE_PURPOSES } from "../shared";
 import { nextAssetTag, normSerial } from "../devices";
 import { vTelemetry, type Telemetry } from "./telemetry";
 import { stripPin } from "./pin";
+import { getStaffCode, STAFF_CODE_ID, STAFF_CODE_LABEL } from "./staffCode";
 import { activeAgentFor, DEFAULT_AGENT_POLICY_KEY, DEMO_AGENT_POLICY_KEY, ensureAgentPolicySeeded } from "./util";
 
 const KIOSK_RUNNING_MS = 3 * 60 * 1000;
@@ -344,12 +345,16 @@ export const policyFor = internalQuery({
     if (!p) fail("NOT_FOUND", "Policy not found");
     // The version changes whenever the policy or this device's support PIN changes, so the agent refetches.
     const kioskApp = await stableAppFor(ctx, (p.body as { kiosk?: { package?: string } } | undefined)?.kiosk?.package);
-    // supportPins: the device's own PIN plus the exit codes of its current location. supportPin stays for agent < 1.2.
-    const supportPins: { id: string; label: string; alg: string; iterations: number; salt: string; hash: string }[] = [];
-    if (ad.supportPin) supportPins.push({ id: "device", label: "Device PIN", ...ad.supportPin });
+    // supportPins: the device's own PIN, the Moonlit staff code (both role "staff": they open the Android OS) and the exit
+    // codes of its current location (role "store": agent >= 1.7.0 only returns to the Moonlit drawer with them).
+    // supportPin stays for agent < 1.2.
+    const supportPins: { id: string; label: string; role: "staff" | "store"; alg: string; iterations: number; salt: string; hash: string }[] = [];
+    if (ad.supportPin) supportPins.push({ id: "device", label: "Device PIN", role: "staff", ...ad.supportPin });
+    const staff = await getStaffCode(ctx);
+    if (staff) supportPins.push({ id: STAFF_CODE_ID, label: STAFF_CODE_LABEL, role: "staff", ...staff });
     const device = await ctx.db.get(ad.deviceId);
     const loc = device?.locationId ? await ctx.db.get(device.locationId) : null;
-    for (const c of loc?.exitCodes ?? []) supportPins.push({ id: c.id, label: c.label, ...c.pin });
+    for (const c of loc?.exitCodes ?? []) supportPins.push({ id: c.id, label: c.label, role: "store", ...c.pin });
     return {
       version: effectiveVersion(p.version, ad),
       policy: stripPin(p.body),

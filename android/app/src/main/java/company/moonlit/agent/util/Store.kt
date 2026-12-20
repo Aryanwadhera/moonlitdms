@@ -154,6 +154,11 @@ class AgentStore(private val kv: KvStore) {
     /** False until a policy fetch by agent >= 1.5.0 has recorded [fullUnlockEnabled] (an update triggers one refetch). */
     val fullUnlockKnown: Boolean get() = kv.getString("fullUnlockEnabled") != null
 
+    /** Store Lock setting (agent >= 1.7.0): a swipe up from an app goes to the Moonlit drawer. Default on; changed with a code. */
+    var swipeToDrawer: Boolean
+        get() = kv.getString("swipeToDrawer") != "0"
+        set(v) = kv.putString("swipeToDrawer", if (v) "1" else "0")
+
     /** The app locked in from the Moonlit drawer (agent >= 1.6.0); null means Home is the drawer. Survives reboots. */
     var pinnedPackage: String?
         get() = kv.getString("pinnedPackage")
@@ -293,7 +298,7 @@ class AgentStore(private val kv: KvStore) {
             "supportStartedAt", "supportBy", "supportCodesJson", "supportCodeId", "supportCodeLabel", "supportMinutes", "supportBootId", "pendingSupportSession",
             "suspendedPackages", "wallpaperAppliedVersion", "managedWifiSsids", "pushedWifiJson", "supportEmail", "supportPhone", "helpQueueJson",
             "moonlitDeviceId", "deviceSerial", "passportConfigHash", "issueShowing", "issueAt", "fullSession", "fullUnlockEnabled", "recentApps",
-            "pinnedPackage", "stockHomePkg", "notifDeniedPackages", "hiddenAssistantPackages",
+            "pinnedPackage", "stockHomePkg", "notifDeniedPackages", "hiddenAssistantPackages", "swipeToDrawer",
         ).forEach { kv.putString(it, null) }
     }
 

@@ -100,14 +100,14 @@ describe("E3 supportPins and the policy bump", () => {
       await ctx.db.patch(a.deviceId, { locationId: locA });
     });
     let p = await policy(a);
-    expect(p.supportPins).toEqual([{ id: "device", label: "Device PIN", ...devPin }]);
+    expect(p.supportPins).toEqual([{ id: "device", label: "Device PIN", role: "staff", ...devPin }]);
     expect(p.supportPin).toEqual(devPin);
 
     const v0 = p.version;
     const { id } = await set(locA, "Manager", pin(3), "Cafe One");
     p = await policy(a);
     expect(p.version).toBe(v0 + 1);
-    expect(p.supportPins).toEqual([{ id: "device", label: "Device PIN", ...devPin }, { id, label: "Manager", ...pin(3) }]);
+    expect(p.supportPins).toEqual([{ id: "device", label: "Device PIN", role: "staff", ...devPin }, { id, label: "Manager", role: "store", ...pin(3) }]);
     expect((await hb(a)).json.policyVersion).toBe(v0 + 1);
 
     await set(locA, "Manager", pin(4), "Cafe One"); // replace also bumps

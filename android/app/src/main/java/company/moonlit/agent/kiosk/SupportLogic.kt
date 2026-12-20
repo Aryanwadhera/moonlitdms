@@ -64,7 +64,34 @@ class SupportPin private constructor(val iterations: Int, private val salt: Byte
 }
 
 /** One exit code of this tablet: the device PIN (id "device") or a store exit code. [label] is shown and reported, never the code. */
-data class SupportCode(val id: String, val label: String, val pin: SupportPin)
+/**
+ * What a code may do (agent >= 1.7.0). STAFF (the Moonlit staff code and the device PIN) opens the Android OS from the
+ * agent's own screens; STORE (a location's exit code) only takes the tablet back to the Moonlit drawer and changes the
+ * Store Lock settings.
+ */
+enum class CodeRole { STAFF, STORE }
+
+data class SupportCode(val id: String, val label: String, val pin: SupportPin, val role: CodeRole = CodeRoles.forId(id, null))
+
+object CodeRoles {
+    const val STAFF_ID = "staff"
+
+    /** The server's `role`, else by id: "device" and "staff" are staff, everything else is a store code. */
+    fun forId(id: String, role: String?): CodeRole = when (role) {
+        "staff" -> CodeRole.STAFF
+        "store" -> CodeRole.STORE
+        else -> if (id == SupportCodes.DEVICE_ID || id == STAFF_ID) CodeRole.STAFF else CodeRole.STORE
+    }
+
+    /** What a code screen is for. */
+    enum class Purpose { STAFF, DRAWER, SETTINGS }
+
+    /** STAFF screens take only staff codes; going back to the drawer and the Store Lock settings take any code. */
+    fun allowed(purpose: Purpose, role: CodeRole): Boolean = purpose != Purpose.STAFF || role == CodeRole.STAFF
+
+    /** Only the codes a screen accepts (so a store code can never open the Android OS). */
+    fun forPurpose(codes: List<SupportCode>, purpose: Purpose): List<SupportCode> = codes.filter { allowed(purpose, it.role) }
+}
 
 /**
  * The exit codes from `GET /agent/v1/policy`: `supportPins: [{ id, label, alg, iterations, salt, hash }]`.
@@ -103,7 +130,9 @@ object SupportCodes {
         if (json.isNullOrBlank()) return emptyList()
         return runCatching {
             val a = JSONArray(json)
-            validEntries(a, null).mapNotNull { o -> SupportPin.parse(o)?.let { SupportCode(o.getString("id"), o.getString("label"), it) } }
+            validEntries(a, null).mapNotNull { o ->
+                SupportPin.parse(o)?.let { SupportCode(o.getString("id"), o.getString("label"), it, CodeRoles.forId(o.getString("id"), o.optString("role").ifBlank { null })) }
+            }
         }.getOrDefault(emptyList())
     }
 

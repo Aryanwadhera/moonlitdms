@@ -23,6 +23,7 @@ import type * as agent_ops from "../agent/ops.js";
 import type * as agent_pin from "../agent/pin.js";
 import type * as agent_policies from "../agent/policies.js";
 import type * as agent_policyCore from "../agent/policyCore.js";
+import type * as agent_staffCode from "../agent/staffCode.js";
 import type * as agent_telemetry from "../agent/telemetry.js";
 import type * as agent_util from "../agent/util.js";
 import type * as apiKeys from "../apiKeys.js";
@@ -87,6 +88,7 @@ declare const fullApi: ApiFromModules<{
   "agent/pin": typeof agent_pin;
   "agent/policies": typeof agent_policies;
   "agent/policyCore": typeof agent_policyCore;
+  "agent/staffCode": typeof agent_staffCode;
   "agent/telemetry": typeof agent_telemetry;
   "agent/util": typeof agent_util;
   apiKeys: typeof apiKeys;

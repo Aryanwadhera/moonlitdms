@@ -141,8 +141,9 @@ object AssistantBlock {
 /**
  * Store Lock gestures (agent >= 1.6.4, rules from 1.6.5). While locked, Android's Home and Overview gestures are off (no
  * LOCK_TASK_FEATURE_HOME), so a swipe up does nothing by itself. The agent draws its own strip along the bottom edge: a
- * swipe up from an app opens the app sheet (Go to Home Screen, no code; Lock this app). With an app locked in, or on the
- * agent's own screens (the drawer), the swipe does nothing. Only the agent's Device page unlocks the tablet (with a code).
+ * swipe up from an app goes straight to the Moonlit drawer (agent >= 1.7.0). With an app locked in, with swipe up turned
+ * off in the Store Lock settings, or on the agent's own screens, it does nothing. Only the agent's own screens open the
+ * Android OS, with the Moonlit staff code.
  */
 object EdgeSwipe {
     /** Bottom strip height (dp): thin, so it covers almost nothing of the app. */
@@ -154,8 +155,8 @@ object EdgeSwipe {
     fun isSwipeUp(dx: Float, dy: Float, distance: Float): Boolean = -dy >= distance && -dy > Math.abs(dx)
 
     /**
-     * Whether a swipe opens the app sheet (Go to Home Screen / Lock this app): only while locked, with an app (not an
-     * agent screen) in front, and never while an app is locked in (then a swipe up stays in it).
+     * Whether a swipe goes to the drawer: only while locked, with an app (not an agent screen) in front, and never while
+     * an app is locked in (then a swipe up stays in it).
      */
     fun shouldOpen(locked: Boolean, agentScreenVisible: Boolean, lost: Boolean, pinned: Boolean): Boolean =
         locked && !agentScreenVisible && !lost && !pinned
