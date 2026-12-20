@@ -48,3 +48,16 @@ class CodeRolesTest {
         assertEquals(SessionLogic.Entry.TIMED, SessionLogic.entryFor("x1", true))
     }
 }
+
+class BrightnessLogicTest {
+    @Test fun endsAndRoundTrip() {
+        assertEquals(1, company.moonlit.agent.kiosk.BrightnessLogic.toSystem(0))
+        assertEquals(255, company.moonlit.agent.kiosk.BrightnessLogic.toSystem(100))
+        assertTrue(company.moonlit.agent.kiosk.BrightnessLogic.toSystem(50) < 128) // perceptual curve keeps the low end usable
+        for (p in listOf(10, 30, 50, 80, 100)) {
+            val back = company.moonlit.agent.kiosk.BrightnessLogic.toPercent(company.moonlit.agent.kiosk.BrightnessLogic.toSystem(p))
+            assertTrue("$p -> $back", Math.abs(back - p) <= 2)
+        }
+        assertEquals(0, company.moonlit.agent.kiosk.BrightnessLogic.toSystem(-5).let { company.moonlit.agent.kiosk.BrightnessLogic.toPercent(it) })
+    }
+}
