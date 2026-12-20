@@ -154,6 +154,8 @@ internal class DrawerView(
         val top = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(28), dp(20), dp(28), 0) }
         top.addView(View(ctx).apply { background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Ui.ACCENT) } }, Ui.lp(dp(12), dp(12)) { rightMargin = dp(10) })
         top.addView(title, Ui.lp(0, Ui.WRAP, 1f))
+        // Brightness for the whole tablet, no code (agent >= 1.7.3).
+        top.addView(brightnessControl(ctx, 200), Ui.lp(Ui.WRAP, Ui.WRAP) { rightMargin = dp(28) })
         val net = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setOnClickListener { onWifi() } }
         net.addView(wifi, Ui.lp(dp(18), dp(14)) { rightMargin = dp(8) })
         net.addView(netText)
@@ -335,6 +337,9 @@ internal class DevicePageView(
         tabletCard.addView(showing, Ui.lp(Ui.MATCH, Ui.WRAP))
         tabletCard.addView(Ui.primary(ctx, "Sync now") { onSync() }, Ui.lp(Ui.MATCH, dp(48)) { topMargin = dp(18) })
         tabletCard.addView(checkIn, Ui.lp(Ui.MATCH, Ui.WRAP) { topMargin = dp(10) })
+        tabletCard.addView(Ui.hairline(ctx), Ui.lp(Ui.MATCH, dp(1)) { topMargin = dp(18) })
+        tabletCard.addView(Ui.text(ctx, "Brightness", 14f, Ui.MUTED, Ui.W.SEMIBOLD), Ui.lp(Ui.WRAP, Ui.WRAP) { topMargin = dp(16) })
+        tabletCard.addView(brightnessControl(ctx, 230), Ui.lp(Ui.WRAP, Ui.WRAP) { topMargin = dp(10) })
         left.addView(tabletCard, Ui.lp(Ui.MATCH, Ui.WRAP))
 
         val lockCard = card()
@@ -463,7 +468,8 @@ internal class DevicePageView(
         val model = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
         return PageModel(
             name = s.deviceName?.takeIf { it.isNotBlank() } ?: s.assetTag ?: "This tablet",
-            subtitle = listOfNotNull(s.assetTag?.takeIf { it != s.deviceName }, model, DeviceInfo.managedState(ctx)).joinToString(" · "),
+            // Never repeat the title (the asset tag when the tablet has no separate name), and no "Managed by Moonlit".
+            subtitle = listOfNotNull(s.assetTag?.takeIf { s.deviceName?.isNotBlank() == true && it != s.deviceName }, model).joinToString(" · "),
             headline = listOf(
                 Stat(when (net.state) { ConnState.ONLINE -> "Online"; ConnState.NO_INTERNET -> "No internet"; ConnState.OFFLINE -> "Offline" }, "Wi-Fi"),
                 Stat(DeviceInfo.battery(ctx)?.substringBefore(",") ?: "—", "Battery"),
