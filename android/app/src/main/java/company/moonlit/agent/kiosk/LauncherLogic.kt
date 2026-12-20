@@ -130,6 +130,7 @@ object AssistantBlock {
         "com.google.android.apps.bard", // Gemini
         "com.google.android.googlequicksearchbox", // Google app (hosts the Gemini/Assistant overlay)
         "com.google.android.apps.googleassistant", // Assistant shortcut
+        "com.google.android.apps.mediahome.launcher", // Entertainment Space (agent >= 1.6.3)
     )
 
     /** What to hide now: every listed package that is installed and not hidden by us yet, never a Moonlit app. */

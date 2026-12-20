@@ -191,7 +191,7 @@ class AssistantBlockTest {
 
     @Test fun neverHidesAMoonlitAppOrSomethingMissing() {
         assertTrue(company.moonlit.agent.kiosk.AssistantBlock.toHide({ false }, emptySet(), emptySet()).isEmpty())
-        assertEquals(listOf(gemini), company.moonlit.agent.kiosk.AssistantBlock.toHide({ true }, emptySet(), setOf(google, "com.google.android.apps.googleassistant")))
+        assertEquals(listOf(gemini, "com.google.android.apps.mediahome.launcher"), company.moonlit.agent.kiosk.AssistantBlock.toHide({ true }, emptySet(), setOf(google, "com.google.android.apps.googleassistant")))
     }
 }
 
