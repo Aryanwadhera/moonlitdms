@@ -137,3 +137,30 @@ object AssistantBlock {
     fun toHide(installed: (String) -> Boolean, alreadyHidden: Set<String>, keep: Set<String>): List<String> =
         PACKAGES.filter { it !in alreadyHidden && it !in keep && installed(it) }
 }
+
+/**
+ * Store Lock exits (agent >= 1.6.4). While locked, Android's Home and Overview gestures are off (no LOCK_TASK_FEATURE_HOME),
+ * so a swipe up does nothing by itself. The agent draws its own strip along the bottom edge: a swipe up from an app opens
+ * "Leave Store Lock" (switch to another allowed app with no code; leaving Store Lock needs a code). On the agent's own
+ * screens (the drawer, the code screen) the swipe does nothing.
+ */
+object EdgeSwipe {
+    /** Bottom strip height (dp): thin, so it covers almost nothing of the app. */
+    const val STRIP_DP = 16
+    /** How far up (dp) the finger must travel. */
+    const val DISTANCE_DP = 40
+
+    /** [dy] is the movement since the finger went down (negative is up), in px; [distance] the threshold in px. */
+    fun isSwipeUp(dx: Float, dy: Float, distance: Float): Boolean = -dy >= distance && -dy > Math.abs(dx)
+
+    /** Whether a swipe opens "Leave Store Lock": only while locked, with an app (not an agent screen) in front. */
+    fun shouldOpen(locked: Boolean, agentScreenVisible: Boolean, lost: Boolean): Boolean = locked && !agentScreenVisible && !lost
+
+    /**
+     * On Home: an app that was open is no longer in front and nobody entered a code (Back out of the app, or it closed).
+     * Ask for the code (with the app switcher) instead of showing the drawer. The agent's own "go back" intents clear
+     * [frontPkg] first, so they still land on the drawer.
+     */
+    fun promptOnHome(locked: Boolean, frontPkg: String?, promptOpen: Boolean, pinned: Boolean): Boolean =
+        locked && frontPkg != null && !promptOpen && !pinned
+}

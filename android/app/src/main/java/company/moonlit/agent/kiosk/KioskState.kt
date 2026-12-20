@@ -15,6 +15,8 @@ object KioskState {
     @Volatile var kioskLaunchedAt: Long = 0
     /** The app last opened from the drawer (null while the drawer itself is in front). Notices give focus back to it. */
     @Volatile var frontPkg: String? = null
+    /** True while "Leave Store Lock" (the code screen in exit mode) is open, so Home does not open a second one. */
+    @Volatile var exitPromptOpen: Boolean = false
 }
 
 /**

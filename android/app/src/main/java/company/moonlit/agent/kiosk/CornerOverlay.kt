@@ -32,6 +32,7 @@ class CornerOverlay(private val ctx: Context) {
     private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val detector = CornerTapDetector()
     private var view: View? = null
+    private var edge: View? = null
     private var banner: View? = null
     private var bannerKey: String? = null
 
@@ -126,8 +127,68 @@ class CornerOverlay(private val ctx: Context) {
 
     fun hide() {
         hideBanner()
+        hideEdge()
         view?.let { runCatching { wm.removeView(it) } }
         view = null
+    }
+
+    /**
+     * The bottom-edge strip (agent >= 1.6.4, locked only): a swipe up from an app opens "Leave Store Lock". Android's own
+     * Home/recents gestures are off in lock task, so this is the only thing a swipe up does. Ignored on agent screens.
+     */
+    @SuppressLint("ClickableViewAccessibility")
+    fun showEdge() {
+        if (edge != null || !Settings.canDrawOverlays(ctx)) return
+        val density = ctx.resources.displayMetrics.density
+        val distance = EdgeSwipe.DISTANCE_DP * density
+        var downX = 0f
+        var downY = 0f
+        var fired = false
+        val v = View(ctx)
+        v.setOnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { downX = ev.rawX; downY = ev.rawY; fired = false }
+                MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
+                    if (!fired && EdgeSwipe.isSwipeUp(ev.rawX - downX, ev.rawY - downY, distance)) {
+                        fired = true
+                        val g = ctx.graph
+                        if (EdgeSwipe.shouldOpen(!SupportSession.isActive(ctx), KioskState.agentScreenVisible, g.store.lostMode)) openExitPrompt(ctx)
+                    }
+                }
+            }
+            true
+        }
+        val lp = WindowManager.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, (EdgeSwipe.STRIP_DP * density).toInt(),
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply { gravity = Gravity.BOTTOM or Gravity.START }
+        try {
+            wm.addView(v, lp)
+            edge = v
+        } catch (e: Exception) {
+            edge = null
+        }
+    }
+
+    fun hideEdge() {
+        edge?.let { runCatching { wm.removeView(it) } }
+        edge = null
+    }
+
+    companion object {
+        /** "Leave Store Lock": the code screen in exit mode, with the allowed apps to switch to (no code). */
+        fun openExitPrompt(ctx: Context) {
+            if (KioskState.exitPromptOpen) return
+            KioskState.exitPromptOpen = true
+            runCatching {
+                ctx.startActivity(
+                    Intent(ctx, PinActivity::class.java).putExtra(PinActivity.EXTRA_PURPOSE, PinActivity.PURPOSE_EXIT).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    Kiosk.lockTaskOptions(),
+                )
+            }.onFailure { KioskState.exitPromptOpen = false }
+        }
     }
 
     /** The "Wi-Fi" button: opens the agent's own Wi-Fi panel in lock task. */
