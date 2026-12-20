@@ -280,6 +280,8 @@ class HomeActivity : AppCompatActivity() {
 
     private fun show(v: View) {
         for (x in listOf(statusPage, setup.view, panel.view, support.view, drawer.view)) x.visibility = if (x === v) View.VISIBLE else View.GONE
+        // The drawer and the Device page use the light Moonlit design system; the rest is still dark.
+        Ui.systemBars(this, v === drawer.view || v === panel.view)
     }
 
     private fun showStatus(text: String, enroll: Boolean = false) {
