@@ -56,28 +56,29 @@ class PinActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        // No screenshots of the code screen in release builds (debug builds allow them for design review).
+        if (!company.moonlit.agent.BuildConfig.DEBUG) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val (title, subtitle) = when (purpose) {
             CodeRoles.Purpose.DRAWER -> "Unlock this device" to "Enter the store code to go to the home screen"
             CodeRoles.Purpose.SETTINGS -> "Store Lock settings" to "Enter the store code to change settings"
             CodeRoles.Purpose.STAFF -> "Moonlit staff" to "Enter the Moonlit staff code to open the tablet"
         }
-        val col = Brand.page(this).apply { gravity = Gravity.CENTER }
-        col.addView(Brand.dot(this, 36))
-        col.addView(Brand.text(this, title, 30f, face = Brand.SANS_LIGHT))
-        col.addView(Brand.text(this, subtitle, 16f, Brand.MUTED).apply { setPadding(0, Brand.dp(this@PinActivity, 6), 0, 0) })
+        Ui.systemBars(this, true)
+        val col = lightPage()
+        col.addView(Ui.text(this, title, 28f, Ui.INK, Ui.W.BOLD, center = true))
+        col.addView(Ui.text(this, subtitle, 16f, Ui.MUTED, center = true), Ui.lp(Ui.WRAP, Ui.WRAP) { topMargin = Ui.dp(this@PinActivity, 8) })
         if (CodeRoles.forPurpose(graph.supportCodes(), purpose).isEmpty()) {
-            col.addView(Brand.text(this, SupportCodes.NO_CODE_MESSAGE, 18f).apply { setPadding(0, Brand.dp(this@PinActivity, 24), 0, 0) })
-            col.addView(Brand.button(this, "Close", primary = true) { finish() }, LinearLayout.LayoutParams(Brand.dp(this, 280), Brand.dp(this, 60)).apply { topMargin = Brand.dp(this@PinActivity, 28) })
+            col.addView(Ui.text(this, SupportCodes.NO_CODE_MESSAGE, 16f, Ui.INK, center = true), Ui.lp(Ui.dp(this, 460), Ui.WRAP) { topMargin = Ui.dp(this@PinActivity, 24) })
+            col.addView(Ui.primary(this, "Close") { finish() }, Ui.lp(Ui.dp(this, 280), Ui.dp(this, 52)) { topMargin = Ui.dp(this@PinActivity, 28) })
             setContentView(col)
             return
         }
         dots = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; minimumHeight = Brand.dp(this@PinActivity, 28) }
         col.addView(dots, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Brand.dp(this, 28)).apply { topMargin = Brand.dp(this@PinActivity, 28) })
-        msg = Brand.text(this, "", 15f, Brand.MUTED)
+        msg = Ui.text(this, "", 15f, Ui.BAD, Ui.W.SEMIBOLD, center = true)
         col.addView(msg, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Brand.dp(this, 28)).apply { topMargin = Brand.dp(this@PinActivity, 8) })
         col.addView(keypad(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Brand.dp(this@PinActivity, 12) })
-        col.addView(Brand.button(this, "Cancel") { finish() }, LinearLayout.LayoutParams(Brand.dp(this, 280), Brand.dp(this, 52)).apply { topMargin = Brand.dp(this@PinActivity, 20) })
+        col.addView(Ui.secondary(this, "Cancel") { finish() }, Ui.lp(Ui.dp(this, 280), Ui.dp(this, 48)) { topMargin = Ui.dp(this@PinActivity, 16) })
         setContentView(col)
         renderDots()
     }
@@ -91,12 +92,20 @@ class PinActivity : AppCompatActivity() {
             val b = TextView(this).apply {
                 text = k
                 gravity = Gravity.CENTER
-                textSize = if (k == "→" || k == "⌫") 24f else 30f
-                typeface = Brand.SANS_LIGHT
-                setTextColor(if (k == "→") Color.parseColor("#06121F") else Color.WHITE)
+                textSize = if (k == "→" || k == "⌫") 24f else 28f
+                typeface = Ui.semibold(this@PinActivity)
+                includeFontPadding = false
+                setTextColor(when (k) { "→" -> Color.WHITE; "⌫" -> Ui.MUTED; else -> Ui.INK })
                 background = android.graphics.drawable.RippleDrawable(
-                    android.content.res.ColorStateList.valueOf(Color.parseColor("#44FFFFFF")),
-                    android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(if (k == "→") Brand.DOT else Color.parseColor("#1F1F1F")) },
+                    android.content.res.ColorStateList.valueOf(if (k == "→") Ui.ACCENT_PRESS else Ui.SUBTLE),
+                    android.graphics.drawable.GradientDrawable().apply {
+                        shape = android.graphics.drawable.GradientDrawable.OVAL
+                        when (k) {
+                            "→" -> setColor(Ui.ACCENT)
+                            "⌫" -> setColor(Ui.CANVAS)
+                            else -> { setColor(Ui.CARD); setStroke(Ui.dp(this@PinActivity, 1), Ui.BORDER) }
+                        }
+                    },
                     null,
                 )
                 setOnClickListener { press(k) }
@@ -128,7 +137,7 @@ class PinActivity : AppCompatActivity() {
             dots.addView(android.view.View(this).apply {
                 background = android.graphics.drawable.GradientDrawable().apply {
                     shape = android.graphics.drawable.GradientDrawable.OVAL
-                    if (i < entered.length) setColor(Brand.DOT) else { setColor(Color.TRANSPARENT); setStroke(Brand.dp(this@PinActivity, 2), Color.parseColor("#3A3A3A")) }
+                    if (i < entered.length) setColor(Ui.ACCENT) else { setColor(Color.TRANSPARENT); setStroke(Ui.dp(this@PinActivity, 2), Ui.FIELD) }
                 }
             }, LinearLayout.LayoutParams(Brand.dp(this, 14), Brand.dp(this, 14)).apply { val m = Brand.dp(this@PinActivity, 7); setMargins(m, 0, m, 0) })
         }
@@ -148,6 +157,7 @@ class PinActivity : AppCompatActivity() {
         val lockout = PinLockout(graph.store.kvStore)
         val remaining = lockout.remainingMs()
         if (remaining > 0) {
+            msg.setTextColor(Ui.BAD)
             msg.text = "Too many attempts. Try again in ${formatWait(remaining)}."
             return
         }
@@ -157,6 +167,7 @@ class PinActivity : AppCompatActivity() {
         entered.setLength(0)
         renderDots()
         checking = true
+        msg.setTextColor(Ui.MUTED)
         msg.text = "Checking…"
         // PBKDF2 with >= 100000 iterations, once per code: keep it off the UI thread.
         Thread {
@@ -165,6 +176,7 @@ class PinActivity : AppCompatActivity() {
                 checking = false
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 if (hit == null) {
+                    msg.setTextColor(Ui.BAD)
                     lockout.recordFailure()
                     val wait = lockout.remainingMs()
                     msg.text = if (wait > 0) "Wrong code. Locked for ${formatWait(wait)}." else "Wrong code."
@@ -186,39 +198,57 @@ class PinActivity : AppCompatActivity() {
         }.start()
     }
 
-    /** Store Lock settings, after a code: the swipe-up switch. */
+    /** A light, centred page in the Moonlit design system with the Moonlit mark on top. */
+    private fun lightPage(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
+        setBackgroundColor(Ui.CANVAS)
+        val p = Ui.dp(this@PinActivity, 32)
+        setPadding(p, p, p, p)
+        addView(android.widget.ImageView(this@PinActivity).apply { setImageDrawable(Ui.mark(this@PinActivity)) }, Ui.lp(Ui.dp(this@PinActivity, 44), Ui.dp(this@PinActivity, 44)) { bottomMargin = Ui.dp(this@PinActivity, 20) })
+        Ui.padForSystemBars(this)
+    }
+
+    /**
+     * Store Lock settings, after a code. Store Lock keeps people in the one app that is open (no going back to the home
+     * screen, no switching apps); off, a swipe up from an app goes to the home screen.
+     */
     private fun showSettings() {
-        val col = Brand.page(this).apply { gravity = Gravity.CENTER }
-        col.addView(Brand.dot(this, 36))
-        col.addView(Brand.text(this, "Store Lock settings", 30f, face = Brand.SANS_LIGHT))
-        val state = Brand.text(this, "", 17f, Brand.MUTED).apply { setPadding(0, Brand.dp(this@PinActivity, 8), 0, 0) }
-        col.addView(state)
-        val toggle = Brand.button(this, "", primary = true) {}
+        val col = lightPage()
+        col.addView(Ui.text(this, "Store Lock", 28f, Ui.INK, Ui.W.BOLD, center = true))
+        val state = Ui.text(this, "", 16f, Ui.MUTED, center = true)
+        col.addView(state, Ui.lp(Ui.dp(this, 480), Ui.WRAP) { topMargin = Ui.dp(this@PinActivity, 10) })
+        val chipBox = android.widget.FrameLayout(this)
+        col.addView(chipBox, Ui.lp(Ui.WRAP, Ui.WRAP) { topMargin = Ui.dp(this@PinActivity, 16) })
+        val toggle = Ui.primary(this, "") {}
         fun render() {
-            val on = graph.store.swipeToDrawer
-            state.text = if (on) "Swipe up from an app goes to the home screen." else "Swipe up is off: the tablet stays in the app that is open."
-            toggle.text = if (on) "Turn off swipe up" else "Turn on swipe up"
+            val on = !graph.store.swipeToDrawer
+            state.text = if (on) "The tablet stays in the app that's open. Nobody can go back to the home screen or switch apps without a store code."
+            else "Staff can swipe up from an app to go back to the home screen and switch apps."
+            chipBox.removeAllViews()
+            chipBox.addView(Ui.chip(this, if (on) "Store Lock is on" else "Store Lock is off", if (on) Health.GOOD else null))
+            toggle.text = if (on) "Turn off Store Lock" else "Turn on Store Lock"
         }
         toggle.setOnClickListener {
             graph.store.swipeToDrawer = !graph.store.swipeToDrawer
             render()
         }
         render()
-        col.addView(toggle, LinearLayout.LayoutParams(Brand.dp(this, 420), Brand.dp(this, 68)).apply { topMargin = Brand.dp(this@PinActivity, 28) })
-        col.addView(Brand.button(this, "Done") { finish() }, LinearLayout.LayoutParams(Brand.dp(this, 420), Brand.dp(this, 56)).apply { topMargin = Brand.dp(this@PinActivity, 12) })
+        col.addView(toggle, Ui.lp(Ui.dp(this, 380), Ui.dp(this, 52)) { topMargin = Ui.dp(this@PinActivity, 28) })
+        col.addView(Ui.secondary(this, "Done") { finish() }, Ui.lp(Ui.dp(this, 380), Ui.dp(this, 48)) { topMargin = Ui.dp(this@PinActivity, 12) })
         setContentView(col)
     }
 
-    /** After a staff code on a store tablet: how long the Android OS stays open. Nothing is unlocked before this choice. */
+    /** After a staff code on a store tablet: how long the Android system stays open. Nothing is unlocked before this choice. */
     private fun chooseDuration(code: SupportCode) {
-        val col = Brand.page(this).apply { gravity = Gravity.CENTER }
-        col.addView(Brand.dot(this, 36))
-        col.addView(Brand.text(this, "Open the tablet for", 28f, face = Brand.SANS_LIGHT))
-        for (m in SupportTiming.STAFF_CHOICES_MIN) {
-            col.addView(Brand.button(this, SupportTiming.durationLabel(m), primary = m == SupportTiming.STAFF_CHOICES_MIN.first()) { startUnlocked(code, m) },
-                LinearLayout.LayoutParams(Brand.dp(this, 380), Brand.dp(this, 60)).apply { topMargin = Brand.dp(this@PinActivity, 14) })
+        val col = lightPage()
+        col.addView(Ui.text(this, "Open the tablet for", 28f, Ui.INK, Ui.W.BOLD, center = true))
+        col.addView(Ui.text(this, "It locks again on its own when the time is up.", 16f, Ui.MUTED, center = true), Ui.lp(Ui.WRAP, Ui.WRAP) { topMargin = Ui.dp(this@PinActivity, 8) })
+        SupportTiming.STAFF_CHOICES_MIN.forEachIndexed { i, m ->
+            val b = if (i == 0) Ui.primary(this, SupportTiming.durationLabel(m)) { startUnlocked(code, m) } else Ui.secondary(this, SupportTiming.durationLabel(m)) { startUnlocked(code, m) }
+            col.addView(b, Ui.lp(Ui.dp(this, 380), Ui.dp(this, 52)) { topMargin = Ui.dp(this@PinActivity, if (i == 0) 28 else 12) })
         }
-        col.addView(Brand.button(this, "Cancel") { finish() }, LinearLayout.LayoutParams(Brand.dp(this, 380), Brand.dp(this, 52)).apply { topMargin = Brand.dp(this@PinActivity, 22) })
+        col.addView(Ui.text(this, "Cancel", 15f, Ui.ACCENT_INK, Ui.W.SEMIBOLD, center = true).apply { setPadding(0, Ui.dp(this@PinActivity, 12), 0, Ui.dp(this@PinActivity, 12)); setOnClickListener { finish() } }, Ui.lp(Ui.dp(this, 380), Ui.WRAP) { topMargin = Ui.dp(this@PinActivity, 12) })
         setContentView(col)
     }
 

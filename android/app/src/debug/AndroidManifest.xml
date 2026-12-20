@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug builds only: renders agent screens with sample data on an emulator, for design review. Never in release. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity android:name=".kiosk.DesignPreviewActivity" android:exported="true" />
+    </application>
+</manifest>
