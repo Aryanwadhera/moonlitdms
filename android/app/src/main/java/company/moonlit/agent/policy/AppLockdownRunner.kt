@@ -156,7 +156,33 @@ class AppLockdownRunner(private val ctx: Context, private val store: AgentStore,
             kiosk = policy?.kiosk?.pkg,
             settings = SETTINGS_PACKAGE,
             ime = defaultImePackage(ctx),
+            navigation = navigationPackages(ctx),
         )
+
+        /**
+         * Packages the system navigation needs: the recents component (`config_recentsComponentName`, normally the stock
+         * launcher, which owns the gesture navigation) and every system HOME app except the agent and Settings' FallbackHome.
+         */
+        fun navigationPackages(ctx: Context): Set<String> {
+            val out = LinkedHashSet<String>()
+            runCatching {
+                val res = android.content.res.Resources.getSystem()
+                val id = res.getIdentifier("config_recentsComponentName", "string", "android")
+                if (id != 0) ComponentName.unflattenFromString(res.getString(id))?.packageName?.let(out::add)
+            }
+            runCatching {
+                val q = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                for (ri in ctx.packageManager.queryIntentActivities(q, PackageManager.MATCH_DISABLED_COMPONENTS)) {
+                    val ai = ri.activityInfo.applicationInfo
+                    val system = ai.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+                    if (system) out.add(ri.activityInfo.packageName)
+                }
+            }
+            out.remove(ctx.packageName)
+            out.remove(SETTINGS_PACKAGE)
+            out.add("com.android.systemui")
+            return out
+        }
 
         fun defaultImePackage(ctx: Context): String? =
             runCatching { Settings.Secure.getString(ctx.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD) }.getOrNull()

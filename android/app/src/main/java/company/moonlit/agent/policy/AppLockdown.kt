@@ -29,9 +29,13 @@ object AppLockdown {
         kiosk: String?,
         settings: String,
         ime: String?,
+        navigation: Collection<String> = emptyList(),
     ): Set<String> {
         val out = LinkedHashSet<String>()
         out.addAll(allow)
+        // The tablet's own launcher and the recents component run the swipe-up / Home gestures, even while the agent is
+        // Home. Suspending them leaves a black screen after every gesture, so they are always kept (never in the drawer).
+        out.addAll(navigation)
         out.addAll(catalog)
         out.add(own)
         kiosk?.let(out::add)
