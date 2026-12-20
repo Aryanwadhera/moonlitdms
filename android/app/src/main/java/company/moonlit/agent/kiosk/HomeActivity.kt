@@ -204,7 +204,12 @@ class HomeActivity : AppCompatActivity() {
 
     /** Opens an app from the drawer, in lock task. */
     private fun openApp(pkg: String) {
-        if (!Launcher.open(this, pkg)) drawer.invalidateTiles()
+        // No routing ticks while the app opens: Home stays out of the way until it is resumed again.
+        handler.removeCallbacks(routeRunnable)
+        if (!Launcher.open(this, pkg)) {
+            drawer.invalidateTiles()
+            route()
+        }
     }
 
     /** Touch and hold on a drawer app: lock it in. Leaving it again needs an unlock code ("Show all apps" on the Device page). */
@@ -307,7 +312,7 @@ class HomeActivity : AppCompatActivity() {
                 show(setup.view)
                 setup.render(now)
                 // Only while locked: an unlocked session routes to SUPPORT before this, so lock task is never re-entered then.
-                if (!SupportSession.isActive(this) && g.dpm.dpm.isLockTaskPermitted(packageName)) runCatching { startLockTask() }
+                enterLockTaskIfNeeded()
                 handler.postDelayed(routeRunnable, 1_000)
             }
             HomeRoute.SUPPORT -> {
@@ -342,7 +347,7 @@ class HomeActivity : AppCompatActivity() {
                 show(drawer.view)
                 KioskState.frontPkg = null
                 // Only while locked: an unlocked session routes to SUPPORT/FULL before this.
-                if (!SupportSession.isActive(this) && g.dpm.dpm.isLockTaskPermitted(packageName)) runCatching { startLockTask() }
+                enterLockTaskIfNeeded()
                 drawer.render(now)
                 if (open != null && Launcher.open(this, open)) return
                 handler.postDelayed(routeRunnable, 1_000)
@@ -376,6 +381,17 @@ class HomeActivity : AppCompatActivity() {
             }
             HomeRoute.LAUNCH_KIOSK -> launchKioskThrottled()
         }
+    }
+
+    /**
+     * Enters lock task only when the tablet is not in it yet. Calling startLockTask again while locked moves this task to
+     * the front, which could pull Home back over an app that is just opening.
+     */
+    private fun enterLockTaskIfNeeded() {
+        if (SupportSession.isActive(this) || !graph.dpm.dpm.isLockTaskPermitted(packageName)) return
+        val am = getSystemService(android.app.ActivityManager::class.java)
+        if (am.lockTaskModeState != android.app.ActivityManager.LOCK_TASK_MODE_NONE) return
+        runCatching { startLockTask() }
     }
 
     private fun launchKioskThrottled() {

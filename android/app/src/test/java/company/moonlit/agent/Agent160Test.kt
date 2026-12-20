@@ -194,3 +194,23 @@ class AssistantBlockTest {
         assertEquals(listOf(gemini), company.moonlit.agent.kiosk.AssistantBlock.toHide({ true }, emptySet(), setOf(google, "com.google.android.apps.googleassistant")))
     }
 }
+
+class NavigationKeepTest {
+    @Test fun launcherAndRecentsAreKept_soTheyAreNeverSuspended() {
+        val keep = company.moonlit.agent.policy.AppLockdown.keepSet(
+            allow = emptyList(), catalog = emptyList(), own = "company.moonlit.agent", kiosk = "co.passportos.counter.demo",
+            settings = "com.android.settings", ime = null, navigation = listOf("com.tblenovo.launcher", "com.android.systemui"),
+        )
+        val plan = company.moonlit.agent.policy.AppLockdown.plan(
+            company.moonlit.agent.policy.AppsPolicy("allowlist", emptyList(), false),
+            listOf(
+                company.moonlit.agent.policy.AppLockdown.Candidate("com.tblenovo.launcher", true),
+                company.moonlit.agent.policy.AppLockdown.Candidate("com.google.android.youtube", true),
+            ),
+            keep, previouslySuspended = setOf("com.tblenovo.launcher"), installed = { true }, ownPackage = "company.moonlit.agent",
+        )
+        assertEquals(setOf("com.google.android.youtube"), plan.toSuspend)
+        // A launcher an older agent suspended is released.
+        assertEquals(setOf("com.tblenovo.launcher"), plan.toUnsuspend)
+    }
+}
