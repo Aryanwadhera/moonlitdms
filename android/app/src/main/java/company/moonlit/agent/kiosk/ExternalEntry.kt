@@ -5,9 +5,10 @@ import android.content.Intent
 import android.os.Bundle
 
 /**
- * Entry points for the kiosk app (Passport OS). They only open screens the tablet already has: the Store Lock unlock-code
- * screen (the one the hidden corner tap opens) and the Contact Moonlit form. They take no extras, return nothing and expose
- * nothing sensitive; the unlock screen still needs a valid code. Exported so Passport can start them inside lock task.
+ * Entry points for the kiosk app (Passport OS). UNLOCK opens the app sheet ([AppSheetActivity]: Go to Home Screen, Lock this
+ * app), never the tablet's unlock: from 1.6.5 only the agent's own Device page leaves Store Lock. CONTACT opens the Contact
+ * Moonlit form. They take no extras, return nothing and expose nothing sensitive. Exported so Passport can start them
+ * inside lock task.
  */
 object ExternalEntry {
     const val ACTION_UNLOCK = "company.moonlit.agent.action.UNLOCK"
@@ -23,7 +24,8 @@ private fun Activity.route(target: Class<*>) {
 class ExternalUnlockActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        route(PinActivity::class.java)
+        // During an unlocked session there is nothing to lock or leave: just go Home.
+        if (SupportSession.isActive(this)) route(HomeActivity::class.java) else route(AppSheetActivity::class.java)
     }
 }
 

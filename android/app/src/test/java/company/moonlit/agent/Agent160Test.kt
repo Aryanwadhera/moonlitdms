@@ -226,18 +226,12 @@ class EdgeSwipeTest {
         assertFalse(company.moonlit.agent.kiosk.EdgeSwipe.isSwipeUp(200f, -120f, d)) // sideways
     }
 
-    @Test fun swipeOpensTheExitScreenOnlyOverAnAppWhileLocked() {
-        assertTrue(company.moonlit.agent.kiosk.EdgeSwipe.shouldOpen(locked = true, agentScreenVisible = false, lost = false))
-        assertFalse(company.moonlit.agent.kiosk.EdgeSwipe.shouldOpen(locked = true, agentScreenVisible = true, lost = false)) // the drawer: nothing
-        assertFalse(company.moonlit.agent.kiosk.EdgeSwipe.shouldOpen(locked = false, agentScreenVisible = false, lost = false))
-        assertFalse(company.moonlit.agent.kiosk.EdgeSwipe.shouldOpen(locked = true, agentScreenVisible = false, lost = true))
-    }
-
-    @Test fun backingOutOfAnAppAsksForTheCode_butTheAgentsOwnReturnDoesNot() {
-        assertTrue(company.moonlit.agent.kiosk.EdgeSwipe.promptOnHome(locked = true, frontPkg = "co.passportos.counter", promptOpen = false, pinned = false))
-        assertFalse(company.moonlit.agent.kiosk.EdgeSwipe.promptOnHome(locked = true, frontPkg = null, promptOpen = false, pinned = false))
-        assertFalse(company.moonlit.agent.kiosk.EdgeSwipe.promptOnHome(locked = true, frontPkg = "x", promptOpen = true, pinned = false))
-        assertFalse(company.moonlit.agent.kiosk.EdgeSwipe.promptOnHome(locked = false, frontPkg = "x", promptOpen = false, pinned = false))
-        assertFalse(company.moonlit.agent.kiosk.EdgeSwipe.promptOnHome(locked = true, frontPkg = "x", promptOpen = false, pinned = true))
+    @Test fun swipeOpensTheAppSheetOnlyOverAnUnpinnedAppWhileLocked() {
+        val e = company.moonlit.agent.kiosk.EdgeSwipe
+        assertTrue(e.shouldOpen(locked = true, agentScreenVisible = false, lost = false, pinned = false))
+        assertFalse(e.shouldOpen(locked = true, agentScreenVisible = true, lost = false, pinned = false)) // the drawer: nothing
+        assertFalse(e.shouldOpen(locked = true, agentScreenVisible = false, lost = false, pinned = true)) // locked in: stays
+        assertFalse(e.shouldOpen(locked = false, agentScreenVisible = false, lost = false, pinned = false))
+        assertFalse(e.shouldOpen(locked = true, agentScreenVisible = false, lost = true, pinned = false))
     }
 }
