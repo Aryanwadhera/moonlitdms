@@ -75,7 +75,7 @@ object DeviceInfo {
     }
 
     @SuppressLint("HardwareIds", "MissingPermission")
-    private fun serial(): String? = runCatching { Build.getSerial() }.getOrNull()?.takeIf { it.isNotEmpty() && it != Build.UNKNOWN }
+    fun serial(): String? = runCatching { Build.getSerial() }.getOrNull()?.takeIf { it.isNotEmpty() && it != Build.UNKNOWN }
 
     @SuppressLint("MissingPermission")
     private fun network(ctx: Context): String {
@@ -105,7 +105,7 @@ object DeviceInfo {
         else -> "weak"
     }
 
-    private fun battery(ctx: Context): String? {
+    fun battery(ctx: Context): String? {
         val i: Intent = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return null
         val level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
@@ -115,7 +115,7 @@ object DeviceInfo {
         return "${level * 100 / scale}%" + if (charging) ", charging" else ""
     }
 
-    private fun freeStorage(): String {
+    fun freeStorage(): String {
         val s = StatFs(Environment.getDataDirectory().path)
         return "%.1f GB of %.1f GB".format(s.availableBytes / 1e9, s.totalBytes / 1e9)
     }

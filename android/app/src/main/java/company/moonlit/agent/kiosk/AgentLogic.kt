@@ -256,7 +256,7 @@ object AppGrid {
 }
 
 /** What the Home screen should show. */
-enum class HomeRoute { LOST, NOT_ENROLLED, SETUP, SUPPORT, FULL, OPEN_HOME, PANEL, LAUNCH_KIOSK }
+enum class HomeRoute { LOST, NOT_ENROLLED, SETUP, SUPPORT, FULL, OPEN_HOME, PANEL, LAUNCH_KIOSK, DRAWER }
 
 object HomeRouter {
     /** A kiosk that exited sooner than this after launch is treated as a crash/exit, not a Home press. */
@@ -279,6 +279,7 @@ object HomeRouter {
         nowMs: Long,
         openHome: Boolean = false,
         fullSession: Boolean = false,
+        pinned: Boolean = true,
     ): HomeRoute = when {
         lost -> HomeRoute.LOST
         !enrolled -> HomeRoute.NOT_ENROLLED
@@ -291,6 +292,9 @@ object HomeRouter {
         supportActive -> HomeRoute.SUPPORT
         // Without the kiosk app, the Device panel is reachable from the Setup screen's "Device info" button.
         !kioskInstalled -> if (panelOpen) HomeRoute.PANEL else HomeRoute.SETUP
+        // Not pinned (agent >= 1.6.0): Home is the Moonlit app drawer. The agent's own "go back" intents land there too.
+        !pinned -> if (panelOpen && !forceRelaunch) HomeRoute.PANEL else HomeRoute.DRAWER
+        // Pinned: the old single-app kiosk, with the pinned app in place of the kiosk app.
         forceRelaunch -> HomeRoute.LAUNCH_KIOSK
         panelOpen -> HomeRoute.PANEL
         kioskLaunchedAt > 0 && nowMs - kioskLaunchedAt > PANEL_AFTER_MS -> HomeRoute.PANEL

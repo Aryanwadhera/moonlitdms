@@ -149,7 +149,8 @@ class DeviceCommandExecutor(
         delay(800)
         dpm.setApplicationHidden(admin, pkg, false)
         delay(500)
-        ctx.startActivity(HomeActivity.relaunchIntent(ctx))
+        // Not pinned: Home is the drawer, so ask it to open the kiosk app again (pinned, Home opens it anyway).
+        ctx.startActivity(HomeActivity.relaunchIntent(ctx).putExtra(HomeActivity.EXTRA_OPEN, pkg))
         return Outcome.done()
     }
 

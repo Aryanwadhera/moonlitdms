@@ -82,7 +82,7 @@ class PolicyApplier(private val ctx: Context, private val store: AgentStore) {
         step("stay_on") {
             dpm.setGlobalSetting(admin, Settings.Global.STAY_ON_WHILE_PLUGGED_IN, if (policy.stayOnWhilePluggedIn) "7" else "0")
         }
-        step("home") { setPreferredHome() }
+        step("home") { if (store.fullSession) useStockHome() else setPreferredHome() }
         step("uninstall_block") { dpm.setUninstallBlocked(admin, ctx.packageName, true) }
         step("permissions") { grantKioskPermissions(policy.kiosk?.pkg) }
         step("self_permissions") { d.grantSelfPermissions() }
@@ -140,6 +140,8 @@ class PolicyApplier(private val ctx: Context, private val store: AgentStore) {
         if (!supportActive()) {
             base.add(ctx.packageName)
             policy?.kiosk?.pkg?.let(base::add)
+            // Every app in the Moonlit drawer opens in lock task too (agent >= 1.6.0). Settings and Play never do.
+            base.addAll(company.moonlit.agent.kiosk.Launcher.moonlitPackages(ctx, policy, store))
         }
         val pkgs = LockTaskAllowlist.build(base, installWindows > 0 && !supportActive(), ::isInstalled)
         dpm.setLockTaskPackages(admin, pkgs.toTypedArray())
@@ -176,12 +178,32 @@ class PolicyApplier(private val ctx: Context, private val store: AgentStore) {
         if (Relock.shouldReassertHome(supportActive(), d.isOwner)) setPreferredHome()
     }
 
+    private fun homeFilter() = IntentFilter(Intent.ACTION_MAIN).apply {
+        addCategory(Intent.CATEGORY_HOME)
+        addCategory(Intent.CATEGORY_DEFAULT)
+    }
+
     private fun setPreferredHome() {
-        val f = IntentFilter(Intent.ACTION_MAIN).apply {
-            addCategory(Intent.CATEGORY_HOME)
-            addCategory(Intent.CATEGORY_DEFAULT)
+        // Drop the stock launcher preference a full unlock set, first, so only one persistent HOME exists.
+        store.stockHomePkg?.let { pkg ->
+            runCatching { dpm.clearPackagePersistentPreferredActivities(admin, pkg) }
+            store.stockHomePkg = null
         }
-        dpm.addPersistentPreferredActivity(admin, f, android.content.ComponentName(ctx, HomeActivity::class.java))
+        dpm.addPersistentPreferredActivity(admin, homeFilter(), android.content.ComponentName(ctx, HomeActivity::class.java))
+    }
+
+    /**
+     * Full unlock: the tablet's own launcher becomes the preferred HOME, so Home is the real Android home screen. Relock
+     * ([reassertHome]) and every policy apply outside a session put the agent back. Does nothing when there is no stock
+     * launcher (the agent's app grid stays Home).
+     */
+    fun useStockHome() {
+        if (!d.isOwner || !store.fullSession) return
+        val stock = company.moonlit.agent.kiosk.Launcher.stockHome(ctx) ?: return
+        runCatching { dpm.setPackagesSuspended(admin, arrayOf(stock.packageName), false) }
+        dpm.clearPackagePersistentPreferredActivities(admin, ctx.packageName)
+        store.stockHomePkg = stock.packageName
+        dpm.addPersistentPreferredActivity(admin, homeFilter(), stock)
     }
 
     @Suppress("DEPRECATION")
@@ -206,6 +228,14 @@ class PolicyApplier(private val ctx: Context, private val store: AgentStore) {
         runCatching { dpm.setSystemUpdatePolicy(admin, null) }
         runCatching { dpm.setGlobalSetting(admin, Settings.Global.STAY_ON_WHILE_PLUGGED_IN, "0") }
         runCatching { dpm.clearPackagePersistentPreferredActivities(admin, ctx.packageName) }
+        runCatching { store.stockHomePkg?.let { dpm.clearPackagePersistentPreferredActivities(admin, it) }; store.stockHomePkg = null }
+        // Give back every notification permission this agent denied (only those).
+        runCatching {
+            for (pkg in store.notifDeniedPackages) {
+                dpm.setPermissionGrantState(admin, pkg, android.Manifest.permission.POST_NOTIFICATIONS, DevicePolicyManager.PERMISSION_GRANT_STATE_DEFAULT)
+            }
+            store.notifDeniedPackages = emptySet()
+        }
         runCatching { dpm.setUninstallBlocked(admin, ctx.packageName, false) }
         runCatching { dpm.setLockTaskPackages(admin, emptyArray()) }
         // Give back every app this agent suspended (only those).

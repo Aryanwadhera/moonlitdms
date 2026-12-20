@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.provider.Settings
 import company.moonlit.agent.admin.Dpm
 import company.moonlit.agent.commands.AppInstaller
+import company.moonlit.agent.kiosk.NotificationLockdown as NotificationLockdownRules
 import company.moonlit.agent.util.AgentStore
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -23,6 +24,24 @@ class AppLockdownRunner(private val ctx: Context, private val store: AgentStore,
     suspend fun run(policy: Policy?) = mutex.withLock {
         if (!d.isOwner) return@withLock
         try {
+            runApps(policy)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            store.recordError("apps.lockdown_failed")
+        }
+        // Separate from the suspension so one failing never skips the other.
+        try {
+            runNotifications(policy)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            store.recordError("apps.notifications_failed")
+        }
+    }
+
+    private suspend fun runApps(policy: Policy?) {
+        kotlin.run {
             val pm = ctx.packageManager
             val keep = keepSet(ctx, store, policy)
             val candidates = launchable(pm)
@@ -31,7 +50,7 @@ class AppLockdownRunner(private val ctx: Context, private val store: AgentStore,
                 AppLockdown.effectiveApps(policy?.apps, store.fullUnlockEnabled), candidates, keep, previous, { isInstalled(pm, it) }, ctx.packageName,
                 fullActive = store.fullSession,
             )
-            if (plan == AppLockdown.Plan.NONE && previous.isEmpty()) return@withLock
+            if (plan == AppLockdown.Plan.NONE && previous.isEmpty()) return
 
             var failedSuspend = emptySet<String>()
             var failedUnsuspend = emptySet<String>()
@@ -53,11 +72,37 @@ class AppLockdownRunner(private val ctx: Context, private val store: AgentStore,
                 installer.uninstall(pkg).fold({ uninstalled.add(pkg) }, { store.recordError("apps.uninstall_failed") })
             }
             store.suspendedPackages = AppLockdown.trackedAfter(previous, plan, failedSuspend, failedUnsuspend, uninstalled)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            store.recordError("apps.lockdown_failed")
         }
+    }
+
+    /**
+     * The notification lockdown (Android 13+): outside the keep set, apps lose POST_NOTIFICATIONS on a locked-down
+     * tablet; everything the agent denied is given back when it no longer applies (full unlock enabled, no allowlist).
+     */
+    private fun runNotifications(policy: Policy?) {
+        if (android.os.Build.VERSION.SDK_INT < 33) return
+        val perm = android.Manifest.permission.POST_NOTIFICATIONS
+        val active = NotificationLockdownRules.active(policy?.apps?.isAllowlist == true, store.fullUnlockEnabled, store.fullSession)
+        val previous = store.notifDeniedPackages
+        if (!active && previous.isEmpty()) return
+        val pm = ctx.packageManager
+        @Suppress("DEPRECATION")
+        val requesting = runCatching { pm.getInstalledPackages(PackageManager.GET_PERMISSIONS) }.getOrDefault(emptyList())
+            .filter { (it.applicationInfo?.uid ?: 0) >= android.os.Process.FIRST_APPLICATION_UID && it.requestedPermissions?.contains(perm) == true }
+            .map { it.packageName }.toSet()
+        val plan = NotificationLockdownRules.plan(active, requesting, keepSet(ctx, store, policy), previous)
+        val denied = HashSet(previous)
+        for (pkg in plan.restore) {
+            runCatching { d.dpm.setPermissionGrantState(d.admin, pkg, perm, android.app.admin.DevicePolicyManager.PERMISSION_GRANT_STATE_DEFAULT) }
+            denied.remove(pkg)
+        }
+        for (pkg in plan.deny) {
+            if (pkg in denied) continue
+            val ok = runCatching { d.dpm.setPermissionGrantState(d.admin, pkg, perm, android.app.admin.DevicePolicyManager.PERMISSION_GRANT_STATE_DENIED) }.getOrDefault(false)
+            if (ok) denied.add(pkg)
+        }
+        // A package that was uninstalled drops out of tracking.
+        store.notifDeniedPackages = denied.filter { it in requesting }.toSet()
     }
 
     private fun launchable(pm: PackageManager): List<AppLockdown.Candidate> {
@@ -84,7 +129,7 @@ class AppLockdownRunner(private val ctx: Context, private val store: AgentStore,
             ime = defaultImePackage(ctx),
         )
 
-        private fun defaultImePackage(ctx: Context): String? =
+        fun defaultImePackage(ctx: Context): String? =
             runCatching { Settings.Secure.getString(ctx.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD) }.getOrNull()
                 ?.let { ComponentName.unflattenFromString(it)?.packageName }
     }
