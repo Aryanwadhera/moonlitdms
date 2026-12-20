@@ -132,6 +132,8 @@ class HomeActivity : AppCompatActivity() {
         if (i?.getBooleanExtra(EXTRA_RELAUNCH, false) == true) {
             forceRelaunch = true
             panelOpen = false
+            // The agent itself is sending Home to the locked start (relock, update, lost mode off): the drawer, no code.
+            KioskState.frontPkg = null
             i.removeExtra(EXTRA_RELAUNCH)
         }
         i?.getStringExtra(EXTRA_OPEN)?.let {
@@ -344,8 +346,14 @@ class HomeActivity : AppCompatActivity() {
             HomeRoute.DRAWER -> {
                 val open = openPkg
                 openPkg = null
+                // Left an app without a code (Back out of it, or it closed): ask for the code, with the app switcher, instead of
+                // showing the drawer. Cancel goes back to that app.
+                if (open == null && EdgeSwipe.promptOnHome(!SupportSession.isActive(this), KioskState.frontPkg, KioskState.exitPromptOpen, pinned = false)) {
+                    showStatus("")
+                    CornerOverlay.openExitPrompt(this)
+                    return
+                }
                 show(drawer.view)
-                KioskState.frontPkg = null
                 // Only while locked: an unlocked session routes to SUPPORT/FULL before this.
                 enterLockTaskIfNeeded()
                 drawer.render(now)

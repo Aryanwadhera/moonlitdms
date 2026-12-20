@@ -214,3 +214,30 @@ class NavigationKeepTest {
         assertEquals(setOf("com.tblenovo.launcher"), plan.toUnsuspend)
     }
 }
+
+class EdgeSwipeTest {
+    private val d = 100f
+
+    @Test fun onlyAClearSwipeUpCounts() {
+        assertTrue(company.moonlit.agent.kiosk.EdgeSwipe.isSwipeUp(0f, -120f, d))
+        assertTrue(company.moonlit.agent.kiosk.EdgeSwipe.isSwipeUp(30f, -100f, d))
+        assertFalse(company.moonlit.agent.kiosk.EdgeSwipe.isSwipeUp(0f, -60f, d)) // too short
+        assertFalse(company.moonlit.agent.kiosk.EdgeSwipe.isSwipeUp(0f, 120f, d)) // down
+        assertFalse(company.moonlit.agent.kiosk.EdgeSwipe.isSwipeUp(200f, -120f, d)) // sideways
+    }
+
+    @Test fun swipeOpensTheExitScreenOnlyOverAnAppWhileLocked() {
+        assertTrue(company.moonlit.agent.kiosk.EdgeSwipe.shouldOpen(locked = true, agentScreenVisible = false, lost = false))
+        assertFalse(company.moonlit.agent.kiosk.EdgeSwipe.shouldOpen(locked = true, agentScreenVisible = true, lost = false)) // the drawer: nothing
+        assertFalse(company.moonlit.agent.kiosk.EdgeSwipe.shouldOpen(locked = false, agentScreenVisible = false, lost = false))
+        assertFalse(company.moonlit.agent.kiosk.EdgeSwipe.shouldOpen(locked = true, agentScreenVisible = false, lost = true))
+    }
+
+    @Test fun backingOutOfAnAppAsksForTheCode_butTheAgentsOwnReturnDoesNot() {
+        assertTrue(company.moonlit.agent.kiosk.EdgeSwipe.promptOnHome(locked = true, frontPkg = "co.passportos.counter", promptOpen = false, pinned = false))
+        assertFalse(company.moonlit.agent.kiosk.EdgeSwipe.promptOnHome(locked = true, frontPkg = null, promptOpen = false, pinned = false))
+        assertFalse(company.moonlit.agent.kiosk.EdgeSwipe.promptOnHome(locked = true, frontPkg = "x", promptOpen = true, pinned = false))
+        assertFalse(company.moonlit.agent.kiosk.EdgeSwipe.promptOnHome(locked = false, frontPkg = "x", promptOpen = false, pinned = false))
+        assertFalse(company.moonlit.agent.kiosk.EdgeSwipe.promptOnHome(locked = true, frontPkg = "x", promptOpen = false, pinned = true))
+    }
+}

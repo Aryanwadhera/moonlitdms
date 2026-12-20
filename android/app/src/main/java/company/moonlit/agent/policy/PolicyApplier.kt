@@ -145,8 +145,10 @@ class PolicyApplier(private val ctx: Context, private val store: AgentStore) {
         }
         val pkgs = LockTaskAllowlist.build(base, installWindows > 0 && !supportActive(), ::isInstalled)
         dpm.setLockTaskPackages(admin, pkgs.toTypedArray())
-        // HOME lets the Home button reach the agent's Device panel. Notifications and global actions stay off.
-        var features = DevicePolicyManager.LOCK_TASK_FEATURE_HOME
+        // No HOME and no OVERVIEW (agent >= 1.6.4): Android's swipe-up / Home / recents gestures do nothing while locked, so the
+        // launcher's recents ("No recent items") never opens. The agent's bottom-edge strip handles a swipe up itself
+        // (see EdgeSwipe). Notifications and global actions stay off.
+        var features = DevicePolicyManager.LOCK_TASK_FEATURE_NONE
         if (policy?.statusBarDisabled == false) features = features or DevicePolicyManager.LOCK_TASK_FEATURE_SYSTEM_INFO
         dpm.setLockTaskFeatures(admin, features)
     }

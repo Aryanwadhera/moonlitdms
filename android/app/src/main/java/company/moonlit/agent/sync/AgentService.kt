@@ -372,6 +372,8 @@ class AgentService : Service() {
                 if (want) {
                     if (overlay == null) overlay = CornerOverlay(applicationContext)
                     overlay?.show()
+                    // The bottom-edge swipe exists only while locked (Android's own gestures are back during any unlock).
+                    if (!SupportSession.isActive(applicationContext)) overlay?.showEdge() else overlay?.hideEdge()
                 } else {
                     overlay?.hide()
                 }
