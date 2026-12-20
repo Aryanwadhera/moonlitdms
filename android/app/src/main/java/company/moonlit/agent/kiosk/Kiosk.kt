@@ -35,23 +35,31 @@ object Kiosk {
     private fun launchIntent(ctx: Context, pkg: String): Intent? =
         ctx.packageManager.getLaunchIntentForPackage(pkg)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
 
-    /** Launches the kiosk package in lock task. Returns false when it is not installed or has no launcher. */
+    /** Launches the pinned app (or, with nothing pinned, the kiosk package) in lock task. False when it is not installed or has no launcher. */
     fun launch(ctx: Context, policy: Policy?): Boolean {
-        val pkg = policy?.kiosk?.pkg ?: return false
+        val pkg = Launcher.pinned(ctx) ?: policy?.kiosk?.pkg ?: return false
         val intent = launchIntent(ctx, pkg) ?: return false
         return try {
             ctx.startActivity(intent, startOptions(ctx))
             KioskState.kioskLaunchedAt = System.currentTimeMillis()
+            KioskState.frontPkg = pkg
             true
         } catch (e: Exception) {
             false
         }
     }
 
-    /** Brings the already-running kiosk task back to the front (focus after a notice) without resetting launch state. */
+    /**
+     * Brings the app that was in front back (focus after a notice) without resetting launch state: the app last opened from
+     * the drawer or the pinned app, else the drawer itself.
+     */
     fun focus(ctx: Context) {
-        val pkg = ctx.graph.policy()?.kiosk?.pkg ?: return
-        val intent = launchIntent(ctx, pkg) ?: return
+        val pkg = KioskState.frontPkg ?: Launcher.pinned(ctx)
+        val intent = pkg?.let { launchIntent(ctx, it) }
+        if (intent == null) {
+            runCatching { ctx.startActivity(Intent(ctx, HomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            return
+        }
         runCatching { ctx.startActivity(intent, startOptions(ctx)) }
     }
 }
@@ -114,6 +122,8 @@ object SupportSession {
         s.supportBootId = BootId.current(ctx)
         s.pendingSupportSession = SessionLogic.fullTelemetry(now, codeId, label).toString()
         runCatching { g.applier.applySupportState(g.policy()) }
+        // Home becomes the tablet's own launcher for the session (relock makes the agent Home again).
+        runCatching { g.applier.useStockHome() }
         SupportNotification.postFull(ctx)
         SwitcherController.sync(ctx)
         enforceAppsAsync(ctx) // unsuspends what the agent suspended; the runner skips enforcement while full
@@ -148,7 +158,8 @@ object SupportSession {
         runCatching { g.applier.reassertHome() }
         SupportNotification.cancel(ctx)
         SwitcherController.sync(ctx)
-        if (relaunch) runCatching { ctx.startActivity(HomeActivity.relaunchIntent(ctx)) }
+        // After a full session the stock launcher may still be in front: always bring the agent's Home back.
+        if (relaunch || wasFull) runCatching { ctx.startActivity(HomeActivity.relaunchIntent(ctx)) }
         if (wasFull) enforceAppsAsync(ctx)
     }
 

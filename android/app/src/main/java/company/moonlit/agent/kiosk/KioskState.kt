@@ -13,6 +13,8 @@ import org.json.JSONObject
 object KioskState {
     @Volatile var agentScreenVisible: Boolean = false
     @Volatile var kioskLaunchedAt: Long = 0
+    /** The app last opened from the drawer (null while the drawer itself is in front). Notices give focus back to it. */
+    @Volatile var frontPkg: String? = null
 }
 
 /**

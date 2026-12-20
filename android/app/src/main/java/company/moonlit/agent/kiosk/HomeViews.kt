@@ -147,51 +147,6 @@ internal class SetupView(
     }
 }
 
-/** The no-PIN, read-only Device panel. */
-internal class PanelView(
-    private val ctx: Context,
-    private val onBack: () -> Unit,
-    private val onSync: () -> Unit,
-    private val onStaffExit: () -> Unit,
-    private val onHelp: () -> Unit,
-) {
-    private val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-    private val message = Brand.text(ctx, "", 16f, Brand.MUTED)
-    private val back = Brand.button(ctx, "Back to Passport OS", primary = true) { onBack() }
-    val view: View
-
-    init {
-        val col = Brand.page(ctx)
-        val header = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        header.addView(Brand.dot(ctx, 28).apply { (layoutParams as LinearLayout.LayoutParams).apply { bottomMargin = 0; rightMargin = Brand.dp(ctx, 14) } })
-        header.addView(Brand.text(ctx, "This tablet", 26f, face = Brand.SANS_LIGHT, center = false))
-        col.addView(header, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        col.addView(info, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Brand.dp(ctx, 20) })
-        col.addView(back, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Brand.dp(ctx, 88)).apply { topMargin = Brand.dp(ctx, 28) })
-        val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(Brand.button(ctx, "Sync now") { onSync() }, LinearLayout.LayoutParams(0, Brand.dp(ctx, 56), 1f).apply { rightMargin = Brand.dp(ctx, 8) })
-        row.addView(Brand.button(ctx, "Unlock") { onStaffExit() }, LinearLayout.LayoutParams(0, Brand.dp(ctx, 56), 1f).apply { leftMargin = Brand.dp(ctx, 8) })
-        col.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Brand.dp(ctx, 16) })
-        col.addView(Brand.button(ctx, "Contact Moonlit") { onHelp() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Brand.dp(ctx, 56)).apply { topMargin = Brand.dp(ctx, 12) })
-        col.addView(message, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = Brand.dp(ctx, 16) })
-        view = Brand.scroll(ctx, col)
-    }
-
-    /** "Back to Passport OS" once the kiosk app is installed, a plain "Back" on the Setup screen's Device info. */
-    fun setBackLabel(label: String) {
-        back.text = label
-    }
-
-    fun refresh() {
-        info.removeAllViews()
-        info.addView(Brand.infoBlock(ctx, DeviceInfo.rows(ctx), 17f))
-    }
-
-    fun say(s: String) {
-        message.text = s
-    }
-}
-
 /**
  * The unlocked screen, shown by the agent's own HOME while the kiosk is unlocked: who unlocked it and when it relocks,
  * Lock now / Extend, quick Settings and Wi-Fi buttons, and a grid of every launchable app (the normal Android OS).

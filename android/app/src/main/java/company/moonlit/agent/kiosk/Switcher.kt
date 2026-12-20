@@ -231,9 +231,10 @@ class SwitcherOverlay(private val ctx: Context) {
         panel = null
     }
 
+    /** The real home screen during a full unlock (the stock launcher is the preferred HOME then). */
     private fun goHome() {
         closePanel()
-        runCatching { ctx.startActivity(Intent(ctx, HomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        Launcher.goHome(ctx)
     }
 
     private fun lock() {

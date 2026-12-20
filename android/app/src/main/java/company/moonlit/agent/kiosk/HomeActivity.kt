@@ -42,12 +42,14 @@ class HomeActivity : AppCompatActivity() {
     private lateinit var statusText: TextView
     private lateinit var enrollButton: Button
     private lateinit var setup: SetupView
-    private lateinit var panel: PanelView
+    private lateinit var panel: DevicePageView
+    private lateinit var drawer: DrawerView
     private lateinit var support: SupportView
     private var splash: View? = null
     private var splashing = false
     private var panelOpen = false
     private var forceRelaunch = false
+    private var openPkg: String? = null
     private var lastTouchAt = System.currentTimeMillis()
     private var panelRefreshedAt = 0L
     private val taps = CornerTapDetector()
@@ -79,7 +81,14 @@ class HomeActivity : AppCompatActivity() {
             onWifi = { openWifiPanel() },
             onHelp = { openHelp() },
         )
-        panel = PanelView(this, onBack = { backToKiosk() }, onSync = { syncNow() }, onStaffExit = { staffExit() }, onHelp = { openHelp() })
+        panel = DevicePageView(this, onBack = { backToKiosk() }, onSync = { syncNow() }, onUnlock = { staffExit() }, onShowAllApps = { askUnpin() }, onHelp = { openHelp() })
+        drawer = DrawerView(
+            this,
+            onOpen = { pkg -> openApp(pkg) },
+            onPinAsk = { pkg, label -> askPin(pkg, label) },
+            onDevice = { panelOpen = true; route() },
+            onWifi = { openWifiPanel() },
+        )
         support = SupportView(
             this,
             revoked = { graph.store.revoked },
@@ -93,7 +102,7 @@ class HomeActivity : AppCompatActivity() {
             onDeviceDetails = { if (Kiosk.unlockedNow(this)) startActivity(Intent(this, DeviceDetailsActivity::class.java)) },
             onHelp = { openHelp() },
         )
-        for (v in listOf(statusPage, setup.view, panel.view, support.view)) {
+        for (v in listOf(statusPage, setup.view, panel.view, support.view, drawer.view)) {
             v.visibility = View.GONE
             root.addView(v, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         }
@@ -124,6 +133,10 @@ class HomeActivity : AppCompatActivity() {
             forceRelaunch = true
             panelOpen = false
             i.removeExtra(EXTRA_RELAUNCH)
+        }
+        i?.getStringExtra(EXTRA_OPEN)?.let {
+            openPkg = it
+            i.removeExtra(EXTRA_OPEN)
         }
     }
 
@@ -189,6 +202,30 @@ class HomeActivity : AppCompatActivity() {
         startActivity(Intent(this, PinActivity::class.java), Kiosk.startOptions(this))
     }
 
+    /** Opens an app from the drawer, in lock task. */
+    private fun openApp(pkg: String) {
+        if (!Launcher.open(this, pkg)) drawer.invalidateTiles()
+    }
+
+    /** Touch and hold on a drawer app: lock it in. Leaving it again needs an unlock code ("Show all apps" on the Device page). */
+    private fun askPin(pkg: String, label: String) {
+        android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Lock in $label?")
+            .setMessage("This tablet will stay on $label, even after a restart. To show all apps again, open Device and tap Show all apps. That needs an unlock code.")
+            .setPositiveButton("Lock in") { _, _ ->
+                Launcher.pin(this, pkg)
+                forceRelaunch = true
+                route()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /** "Show all apps" on the Device page: an unlock code unpins the app. */
+    private fun askUnpin() {
+        startActivity(Intent(this, PinActivity::class.java).putExtra(PinActivity.EXTRA_PURPOSE, PinActivity.PURPOSE_UNPIN), Kiosk.startOptions(this))
+    }
+
     private fun staffExit() {
         if (HomeRouter.exitNeedsCode(graph.supportCodes().isNotEmpty())) openPin() else panel.say(HomeRouter.NO_CODE_MESSAGE)
     }
@@ -230,7 +267,7 @@ class HomeActivity : AppCompatActivity() {
     // ---- routing ----
 
     private fun show(v: View) {
-        for (x in listOf(statusPage, setup.view, panel.view, support.view)) x.visibility = if (x === v) View.VISIBLE else View.GONE
+        for (x in listOf(statusPage, setup.view, panel.view, support.view, drawer.view)) x.visibility = if (x === v) View.VISIBLE else View.GONE
     }
 
     private fun showStatus(text: String, enroll: Boolean = false) {
@@ -259,6 +296,7 @@ class HomeActivity : AppCompatActivity() {
             nowMs = now,
             openHome = policy?.isOpenHome == true,
             fullSession = store.fullSession,
+            pinned = Launcher.pinned(this) != null,
         )
         forceRelaunch = false
         if (r != HomeRoute.PANEL) panelOpen = false
@@ -298,6 +336,17 @@ class HomeActivity : AppCompatActivity() {
                 support.renderOpen(now)
                 handler.postDelayed(routeRunnable, 5_000)
             }
+            HomeRoute.DRAWER -> {
+                val open = openPkg
+                openPkg = null
+                show(drawer.view)
+                KioskState.frontPkg = null
+                // Only while locked: an unlocked session routes to SUPPORT/FULL before this.
+                if (!SupportSession.isActive(this) && g.dpm.dpm.isLockTaskPermitted(packageName)) runCatching { startLockTask() }
+                drawer.render(now)
+                if (open != null && Launcher.open(this, open)) return
+                handler.postDelayed(routeRunnable, 1_000)
+            }
             HomeRoute.PANEL -> {
                 if (!panelOpen) {
                     panelOpen = true
@@ -305,7 +354,15 @@ class HomeActivity : AppCompatActivity() {
                     lastTouchAt = now
                     panel.say("")
                 }
-                panel.setBackLabel(if (installed) "Back to Passport OS" else "Back")
+                val pinned = Launcher.pinned(this)
+                panel.setPinned(pinned != null)
+                panel.setBackLabel(
+                    when {
+                        !installed -> "Back"
+                        pinned != null -> "Back to ${Launcher.label(this, pinned)}"
+                        else -> "Back to apps"
+                    },
+                )
                 show(panel.view)
                 if (now - lastTouchAt >= HomeRouter.PANEL_IDLE_MS) {
                     backToKiosk()
@@ -326,7 +383,7 @@ class HomeActivity : AppCompatActivity() {
         while (launchTimes.isNotEmpty() && now - launchTimes.first() > 30_000) launchTimes.removeFirst()
         // A crash-looping kiosk must not spin the CPU: after 5 launches in 30s, wait 5s between tries.
         val delay = if (launchTimes.size >= 5) 5_000L else 250L
-        showStatus("Starting Passport OS…")
+        showStatus("Starting ${(Launcher.pinned(this) ?: graph.policy()?.kiosk?.pkg)?.let { Launcher.label(this, it) } ?: "Passport OS"}…")
         handler.removeCallbacks(launchRunnable)
         handler.postDelayed(launchRunnable, delay)
     }
@@ -338,6 +395,8 @@ class HomeActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_RELAUNCH = "relaunch"
+        /** With the relaunch intent: open this app from the drawer (restart_kiosk_app), when nothing is pinned. */
+        const val EXTRA_OPEN = "open"
 
         /** An internal intent that sends Home straight to the kiosk app (not to the Device panel). */
         fun relaunchIntent(ctx: Context): Intent =

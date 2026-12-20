@@ -43,6 +43,7 @@ class PinActivity : AppCompatActivity() {
     private lateinit var input: EditText
     private lateinit var unlock: Button
     private var matched: SupportCode? = null
+    private val unpin: Boolean get() = intent?.getStringExtra(EXTRA_PURPOSE) == PURPOSE_UNPIN
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -55,8 +56,13 @@ class PinActivity : AppCompatActivity() {
             setContentView(col)
             return
         }
-        col.addView(label("Unlock this device", 26f))
-        col.addView(label("Enter a store unlock code", 18f))
+        if (unpin) {
+            col.addView(label("Show all apps", 26f))
+            col.addView(label("Enter an unlock code to unlock the app that is locked in", 18f))
+        } else {
+            col.addView(label("Unlock this device", 26f))
+            col.addView(label("Enter a store unlock code", 18f))
+        }
         input = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
             gravity = Gravity.CENTER
@@ -108,7 +114,12 @@ class PinActivity : AppCompatActivity() {
                 if (hit != null) {
                     lockout.recordSuccess()
                     matched = hit
-                    if (SessionLogic.entryFor(hit.id, graph.store.fullUnlockEnabled) == SessionLogic.Entry.FULL) {
+                    if (unpin) {
+                        // Any valid code unpins; nothing else is unlocked. Home is the drawer again.
+                        Launcher.unpin(this)
+                        startActivity(HomeActivity.relaunchIntent(this))
+                        finish()
+                    } else if (SessionLogic.entryFor(hit.id, graph.store.fullUnlockEnabled) == SessionLogic.Entry.FULL) {
                         startFull(hit)
                     } else {
                         chooseDuration(hit)
@@ -140,7 +151,8 @@ class PinActivity : AppCompatActivity() {
     /** The device PIN on a demo unit with Full unlock: opens it directly, with no duration to choose. */
     private fun startFull(code: SupportCode) {
         SupportSession.startFull(this, code.id, code.label)
-        startActivity(HomeActivity.relaunchIntent(this))
+        // The tablet's own home screen (the preferred HOME for the session), or the agent's grid when there is none.
+        Launcher.goHome(this)
         finish()
     }
 
@@ -148,6 +160,11 @@ class PinActivity : AppCompatActivity() {
         SupportSession.start(this, minutes, "pin", code.id, code.label)
         startActivity(HomeActivity.relaunchIntent(this))
         finish()
+    }
+
+    companion object {
+        const val EXTRA_PURPOSE = "purpose"
+        const val PURPOSE_UNPIN = "unpin"
     }
 
     private fun formatWait(ms: Long): String {

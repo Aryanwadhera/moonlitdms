@@ -154,6 +154,21 @@ class AgentStore(private val kv: KvStore) {
     /** False until a policy fetch by agent >= 1.5.0 has recorded [fullUnlockEnabled] (an update triggers one refetch). */
     val fullUnlockKnown: Boolean get() = kv.getString("fullUnlockEnabled") != null
 
+    /** The app locked in from the Moonlit drawer (agent >= 1.6.0); null means Home is the drawer. Survives reboots. */
+    var pinnedPackage: String?
+        get() = kv.getString("pinnedPackage")
+        set(v) = kv.putString("pinnedPackage", v)
+
+    /** The stock launcher made the preferred HOME during a full unlock, so relock can clear exactly that preference. */
+    var stockHomePkg: String?
+        get() = kv.getString("stockHomePkg")
+        set(v) = kv.putString("stockHomePkg", v)
+
+    /** Packages whose POST_NOTIFICATIONS this agent denied (the notification lockdown). Only these are ever restored. */
+    var notifDeniedPackages: Set<String>
+        get() = jsonStrings(kv.getString("notifDeniedPackages")).toSet()
+        set(v) = kv.putString("notifDeniedPackages", JSONArray(v.toList()).toString())
+
     /** Packages launched through the agent's grid or the switcher, newest first (max 8). */
     var recentApps: List<String>
         get() = jsonStrings(kv.getString("recentApps"))
@@ -273,6 +288,7 @@ class AgentStore(private val kv: KvStore) {
             "supportStartedAt", "supportBy", "supportCodesJson", "supportCodeId", "supportCodeLabel", "supportMinutes", "supportBootId", "pendingSupportSession",
             "suspendedPackages", "wallpaperAppliedVersion", "managedWifiSsids", "pushedWifiJson", "supportEmail", "supportPhone", "helpQueueJson",
             "moonlitDeviceId", "deviceSerial", "passportConfigHash", "issueShowing", "issueAt", "fullSession", "fullUnlockEnabled", "recentApps",
+            "pinnedPackage", "stockHomePkg", "notifDeniedPackages",
         ).forEach { kv.putString(it, null) }
     }
 
