@@ -174,6 +174,24 @@ internal class DrawerView(
         center.addView(card, Ui.lp(Ui.WRAP, Ui.WRAP))
         center.addView(Ui.text(ctx, "Touch and hold an app to lock it in", 14f, Ui.FAINT, center = true), Ui.lp(Ui.WRAP, Ui.WRAP) { topMargin = dp(18) })
         root.addView(center, FrameLayout.LayoutParams(Ui.WRAP, Ui.WRAP, Gravity.CENTER))
+
+        // Footer: the full Passport logo, then a quiet "A product of" with The Moonlit Company logo (as on Moonlit's sites).
+        val foot = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(0, 0, 0, dp(28)) }
+        foot.addView(ImageView(ctx).apply {
+            setImageResource(company.moonlit.agent.R.drawable.logo_passport)
+            adjustViewBounds = true
+            contentDescription = "Passport"
+        }, Ui.lp(Ui.WRAP, dp(30)))
+        val by = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        by.addView(Ui.text(ctx, "A product of", 13f, Ui.FAINT), Ui.lp(Ui.WRAP, Ui.WRAP) { rightMargin = dp(8) })
+        by.addView(ImageView(ctx).apply {
+            setImageResource(company.moonlit.agent.R.drawable.logo_moonlit_company_muted)
+            adjustViewBounds = true
+            contentDescription = "The Moonlit Company"
+        }, Ui.lp(Ui.WRAP, dp(13)))
+        foot.addView(by, Ui.lp(Ui.WRAP, Ui.WRAP) { topMargin = dp(12) })
+        root.addView(foot, FrameLayout.LayoutParams(Ui.WRAP, Ui.WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
+
         Ui.padForSystemBars(root)
         view = root
     }
